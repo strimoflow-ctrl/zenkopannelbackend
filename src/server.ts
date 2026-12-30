@@ -17,7 +17,10 @@ import { bankRouter } from "./routes/bank";
 import { ordersRouter } from "./routes/orders";
 import { withdrawalsRouter } from "./routes/withdrawals";
 import { gatewayRouter } from "./routes/gateway";
+import { telegramRouter } from "./routes/telegram";
+import { startTelegramBot, stopTelegramBot } from "./bot/telegramBot";
 import { UserModel } from "./models/User";
+import { BotConfigModel } from "./models/BotConfig";
 import { BannedIpModel } from "./models/BannedIp";
 import { BankAccountModel } from "./models/BankAccount";
 import { OrderModel } from "./models/Order";
@@ -72,6 +75,7 @@ export function createApp(): express.Express {
   app.use("/api/orders", ordersRouter);
   app.use("/api/withdrawals", withdrawalsRouter);
   app.use("/api/gateway", gatewayRouter);
+  app.use("/api/telegram", telegramRouter);
 
   app.use(
     (
@@ -115,6 +119,7 @@ export async function connectAndSyncDatabase(): Promise<void> {
 
   await Promise.all([
     UserModel.syncIndexes(),
+    BotConfigModel.syncIndexes(),
     BannedIpModel.syncIndexes(),
     BankAccountModel.syncIndexes(),
     OrderModel.syncIndexes(),
@@ -131,10 +136,14 @@ async function startServer() {
   const app = createApp();
   const server = app.listen(env.port, () => {
     console.log(`[Zenko Backend] Listening on port ${env.port} (${env.nodeEnv})`);
+    void startTelegramBot().catch((err) => {
+      console.error("[Zenko TelegramBot] Startup error:", err);
+    });
   });
 
   const shutdown = async () => {
     console.log("[Zenko Backend] Graceful shutdown...");
+    stopTelegramBot();
     server.close(async () => {
       await mongoose.disconnect();
       process.exit(0);

@@ -265,7 +265,11 @@ export async function blockBannedIps(
   res: Response,
   next: NextFunction
 ): Promise<void> {
-  if (req.path === "/health" || req.path === "/gateway/webhook") {
+  if (
+    req.path === "/health" ||
+    req.path === "/gateway/webhook" ||
+    req.path.startsWith("/telegram/webhook")
+  ) {
     next();
     return;
   }
@@ -345,7 +349,10 @@ export const globalDdosLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 120,
   keyGenerator: (req) => extractClientIp(req),
-  skip: (req) => req.path === "/gateway/webhook" || req.path === "/health",
+  skip: (req) =>
+    req.path === "/gateway/webhook" ||
+    req.path === "/health" ||
+    req.path.startsWith("/telegram/webhook"),
   standardHeaders: true,
   legacyHeaders: false,
   message: {

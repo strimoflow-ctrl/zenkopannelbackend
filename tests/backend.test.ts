@@ -12,6 +12,7 @@ import {
   verifyPowSolution,
 } from "../src/middleware/security";
 import { extractDeviceTelemetry, extractIpSubnet } from "../src/utils/deviceFingerprint";
+import { buildApkCaption, buildStartInlineKeyboard } from "../src/bot/telegramBot";
 import { calculateFixedCommission } from "../src/services/settlementService";
 import { computeGatewayHmac } from "../src/routes/gateway";
 import { env } from "../src/config/env";
@@ -276,6 +277,41 @@ test("4. Security headers, rate-limit headers, auth guard, and gateway HMAC chec
       }),
       false
     );
+
+    // Telegram Bot 4-button audio menu & APK caption + webhook auth checks
+    const kb = buildStartInlineKeyboard();
+    const allButtons = kb.flat();
+    assert.equal(allButtons.length, 4);
+    assert.equal(allButtons[0].text, "📲 Download App");
+    assert.equal(allButtons[0].callback_data, "zenko:download_apk");
+    assert.equal(allButtons[1].text, "💬 Chats");
+    assert.equal(allButtons[1].url, "https://t.me/Zenkoboss");
+    assert.equal(allButtons[2].text, "✅ Proofs");
+    assert.equal(allButtons[2].url, "https://t.me/Zenkopays");
+    assert.equal(allButtons[3].text, "📢 Official Channel");
+    assert.equal(allButtons[3].url, "https://t.me/Zenkopays");
+
+    const caption = buildApkCaption();
+    assert.ok(caption.includes("Download this Official Zenko App"));
+    assert.ok(caption.includes("https://t.me/Zenkopays"));
+    assert.ok(caption.includes("@Zenkoboss"));
+
+    const badTgHook = await requestHttp(
+      server,
+      "POST",
+      "/api/telegram/webhook/wrong-secret",
+      { update_id: 1 }
+    );
+    assert.equal(badTgHook.status, 401);
+
+    const okTgHook = await requestHttp(
+      server,
+      "POST",
+      `/api/telegram/webhook/${env.telegram.webhookSecret}`,
+      { update_id: 2 }
+    );
+    assert.equal(okTgHook.status, 200);
+    assert.equal(okTgHook.text, "ok");
   } finally {
     server.close();
   }

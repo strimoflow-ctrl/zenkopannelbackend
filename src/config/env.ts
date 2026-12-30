@@ -52,6 +52,31 @@ export const env = {
     minWithdrawInr: Number(process.env.MIN_WITHDRAW_INR ?? 100),
     maxWithdrawInr: Number(process.env.MAX_WITHDRAW_INR ?? 50000),
   },
+
+  telegram: {
+    botToken: (process.env.TG_BOT_TOKEN || "").trim(),
+    webhookSecret: (
+      process.env.TG_WEBHOOK_SECRET ||
+      process.env.GATEWAY_WEBHOOK_SECRET ||
+      "zenko-tg-webhook-secret"
+    ).trim(),
+    useWebhook:
+      process.env.TG_USE_WEBHOOK === "true" ||
+      (process.env.NODE_ENV === "production" && Boolean(process.env.APP_PUBLIC_URL)),
+    adminIds: (process.env.TG_ADMIN_IDS || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+    audioFileId: (process.env.TG_AUDIO_FILE_ID || "").trim(),
+    audioType: ((process.env.TG_AUDIO_TYPE || "audio").trim().toLowerCase() === "voice"
+      ? "voice"
+      : "audio") as "audio" | "voice",
+    apkFileId: (process.env.TG_APK_FILE_ID || "").trim(),
+    autoSendApkOnStart: process.env.TG_AUTO_SEND_APK_ON_START === "true",
+    channelUrl: (process.env.TG_CHANNEL_URL || "https://t.me/Zenkopays").trim(),
+    proofsUrl: (process.env.TG_PROOFS_URL || "https://t.me/Zenkopays").trim(),
+    supportChatUrl: (process.env.TG_SUPPORT_CHAT_URL || "https://t.me/Zenkoboss").trim(),
+  },
 };
 
 export function round2(n: number): number {
