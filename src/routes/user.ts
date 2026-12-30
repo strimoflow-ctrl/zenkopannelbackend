@@ -3,15 +3,24 @@ import bcrypt from "bcryptjs";
 import { AuthenticatedRequest, requireUserAuth, sanitizeUser } from "../middleware/auth";
 import { pinRateLimiter } from "../middleware/security";
 import { LedgerModel } from "../models/Ledger";
+import { invalidateUserCaches, ledgerCache, profileCache } from "../utils/cache";
 
 export const userRouter = Router();
 userRouter.use(requireUserAuth);
 
 userRouter.get("/profile", (req: AuthenticatedRequest, res) => {
+  const uid = req.user!.uid;
+  const cached = profileCache.get(uid);
+  if (cached) {
+    res.json({ success: true, code: 200, data: cached });
+    return;
+  }
+  const safe = sanitizeUser(req.user!);
+  profileCache.set(uid, safe);
   res.json({
     success: true,
     code: 200,
-    data: sanitizeUser(req.user!),
+    data: safe,
   });
 });
 
@@ -50,6 +59,7 @@ userRouter.post("/pin", pinRateLimiter, async (req: AuthenticatedRequest, res) =
 
   user.pinHash = await bcrypt.hash(pin, 10);
   await user.save();
+  invalidateUserCaches(user.uid);
   res.json({
     success: true,
     code: 200,
@@ -93,8 +103,16 @@ userRouter.post("/verify-pin", pinRateLimiter, async (req: AuthenticatedRequest,
 });
 
 userRouter.get("/transactions", async (req: AuthenticatedRequest, res) => {
-  const entries = await LedgerModel.find({ userId: req.user!.uid })
+  const uid = req.user!.uid;
+  const cached = ledgerCache.get(uid);
+  if (cached) {
+    res.json({ success: true, code: 200, data: cached });
+    return;
+  }
+  const entries = await LedgerModel.find({ userId: uid })
     .sort({ createdAt: -1 })
-    .limit(100);
+    .limit(100)
+    .lean();
+  ledgerCache.set(uid, entries);
   res.json({ success: true, code: 200, data: entries });
 });

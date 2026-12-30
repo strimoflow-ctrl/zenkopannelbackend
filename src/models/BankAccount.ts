@@ -25,6 +25,7 @@ const bankAccountSchema = new Schema<IBankAccount>(
 );
 
 bankAccountSchema.index({ userId: 1, accountNumber: 1 }, { unique: true });
+bankAccountSchema.index({ userId: 1, isPrimary: -1, createdAt: -1 });
 
 export const BankAccountModel =
   mongoose.models.BankAccount ||

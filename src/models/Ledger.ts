@@ -41,6 +41,8 @@ const ledgerSchema = new Schema<ILedger>(
   { timestamps: true }
 );
 
+ledgerSchema.index({ userId: 1, createdAt: -1 });
+
 export const LedgerModel =
   mongoose.models.Ledger || mongoose.model<ILedger>("Ledger", ledgerSchema);
 

@@ -82,6 +82,20 @@ export const env = {
     proofsUrl: (process.env.TG_PROOFS_URL || "https://t.me/Zenkopays").trim(),
     supportChatUrl: (process.env.TG_SUPPORT_CHAT_URL || "https://t.me/Zenkoboss").trim(),
   },
+
+  r2: {
+    accessKeyId: (process.env.CLOUDFLARE_R2_ACCESS_KEY_ID || "").trim(),
+    secretAccessKey: (process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY || "").trim(),
+    endpoint: (process.env.CLOUDFLARE_R2_ENDPOINT || "")
+      .trim()
+      .replace(/\/+$/, ""),
+    bucketName: (process.env.CLOUDFLARE_R2_BUCKET_NAME || "zenko")
+      .trim()
+      .replace(/^\/+|\/+$/g, ""),
+    keyPrefix: (process.env.CLOUDFLARE_R2_KEY_PREFIX || "proofs")
+      .trim()
+      .replace(/^\/+|\/+$/g, ""),
+  },
 };
 
 export function round2(n: number): number {

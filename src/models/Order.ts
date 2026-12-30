@@ -15,6 +15,7 @@ export interface IOrder extends Document {
   usdtNetwork: string;
   utr?: string | null;
   screenshotUrl?: string | null;
+  screenshotKey?: string | null;
   status: "PENDING" | "VERIFYING" | "VERIFIED" | "REJECTED";
   rejectionReason?: string | null;
   ipAddress: string;
@@ -39,6 +40,7 @@ const orderSchema = new Schema<IOrder>(
     usdtNetwork: { type: String, default: "TRC20" },
     utr: { type: String, default: undefined },
     screenshotUrl: { type: String, default: null },
+    screenshotKey: { type: String, default: null, select: false },
     status: {
       type: String,
       enum: ["PENDING", "VERIFYING", "VERIFIED", "REJECTED"],
@@ -53,8 +55,10 @@ const orderSchema = new Schema<IOrder>(
   { timestamps: true }
 );
 
-// Global unique UTR guard: same UTR can NEVER be credited twice
+// Global unique UTR guard & fast per-user compound indexes
 orderSchema.index({ utr: 1 }, { unique: true, sparse: true });
+orderSchema.index({ userId: 1, createdAt: -1 });
+orderSchema.index({ userId: 1, status: 1 });
 
 export const OrderModel =
   mongoose.models.Order || mongoose.model<IOrder>("Order", orderSchema);

@@ -9,6 +9,7 @@ import { LedgerModel } from "../models/Ledger";
 import { UserModel } from "../models/User";
 import { WithdrawalModel } from "../models/Withdrawal";
 import { withUserLock } from "../services/settlementService";
+import { invalidateUserCaches, withdrawalsCache } from "../utils/cache";
 import { extractDeviceTelemetry } from "../utils/deviceFingerprint";
 
 export const withdrawalsRouter = Router();
@@ -20,9 +21,17 @@ function maskAcc(acc: string): string {
 }
 
 withdrawalsRouter.get("/", async (req: AuthenticatedRequest, res) => {
-  const list = await WithdrawalModel.find({ userId: req.user!.uid })
+  const uid = req.user!.uid;
+  const cached = withdrawalsCache.get(uid);
+  if (cached) {
+    res.json({ success: true, code: 200, data: cached });
+    return;
+  }
+  const list = await WithdrawalModel.find({ userId: uid })
     .sort({ createdAt: -1 })
-    .limit(100);
+    .limit(100)
+    .lean();
+  withdrawalsCache.set(uid, list);
   res.json({ success: true, code: 200, data: list });
 });
 
@@ -141,6 +150,7 @@ withdrawalsRouter.post("/", withdrawRateLimiter, async (req: AuthenticatedReques
     return;
   }
 
+  invalidateUserCaches(userId);
   res.status(201).json({
     success: true,
     code: 201,

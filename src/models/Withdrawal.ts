@@ -51,6 +51,9 @@ const withdrawalSchema = new Schema<IWithdrawal>(
   { timestamps: true }
 );
 
+withdrawalSchema.index({ userId: 1, createdAt: -1 });
+withdrawalSchema.index({ userId: 1, status: 1 });
+
 export const WithdrawalModel =
   mongoose.models.Withdrawal ||
   mongoose.model<IWithdrawal>("Withdrawal", withdrawalSchema);

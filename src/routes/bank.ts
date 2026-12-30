@@ -3,15 +3,22 @@ import { env } from "../config/env";
 import { AuthenticatedRequest, requireUserAuth } from "../middleware/auth";
 import { bankRateLimiter } from "../middleware/security";
 import { BankAccountModel } from "../models/BankAccount";
+import { banksCache, invalidateUserCaches } from "../utils/cache";
 
 export const bankRouter = Router();
 bankRouter.use(requireUserAuth);
 
 bankRouter.get("/", async (req: AuthenticatedRequest, res) => {
-  const banks = await BankAccountModel.find({ userId: req.user!.uid }).sort({
-    isPrimary: -1,
-    createdAt: -1,
-  });
+  const uid = req.user!.uid;
+  const cached = banksCache.get(uid);
+  if (cached) {
+    res.json({ success: true, code: 200, data: cached });
+    return;
+  }
+  const banks = await BankAccountModel.find({ userId: uid })
+    .sort({ isPrimary: -1, createdAt: -1 })
+    .lean();
+  banksCache.set(uid, banks);
   res.json({ success: true, code: 200, data: banks });
 });
 
@@ -86,6 +93,7 @@ bankRouter.post("/", bankRateLimiter, async (req: AuthenticatedRequest, res) => 
     isPrimary: count === 0,
   });
 
+  invalidateUserCaches(userId);
   res.status(201).json({ success: true, code: 201, data: created });
 });
 
@@ -100,6 +108,7 @@ bankRouter.put("/:id/primary", bankRateLimiter, async (req: AuthenticatedRequest
   await BankAccountModel.updateMany({ userId }, { $set: { isPrimary: false } });
   target.isPrimary = true;
   await target.save();
+  invalidateUserCaches(userId);
   res.json({ success: true, code: 200, data: target });
 });
 
@@ -117,5 +126,6 @@ bankRouter.delete("/:id", bankRateLimiter, async (req: AuthenticatedRequest, res
       await nextBank.save();
     }
   }
+  invalidateUserCaches(userId);
   res.json({ success: true, code: 200, message: "Bank account removed." });
 });

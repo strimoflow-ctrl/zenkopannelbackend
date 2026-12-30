@@ -3,6 +3,7 @@ import { LedgerModel } from "../models/Ledger";
 import { OrderModel } from "../models/Order";
 import { UserModel } from "../models/User";
 import { WithdrawalModel } from "../models/Withdrawal";
+import { invalidateUserCaches } from "../utils/cache";
 
 const userLocks = new Map<string, Promise<unknown>>();
 
@@ -103,6 +104,7 @@ export async function verifyAndCreditOrderAtomic(params: {
       },
     ]);
 
+    invalidateUserCaches(user.uid);
     return { ok: true, alreadyVerified: false };
   });
 }
@@ -142,6 +144,7 @@ export async function settleWithdrawalPaidAtomic(params: {
       note: `Bank withdrawal paid (UTR ${wd.bankUtr})`,
     });
 
+    invalidateUserCaches(user.uid);
     return { ok: true };
   });
 }
@@ -183,6 +186,7 @@ export async function refundRejectedWithdrawalAtomic(params: {
       note: `Withdrawal rejected & refunded: ${wd.failureReason}`,
     });
 
+    invalidateUserCaches(user.uid);
     return { ok: true };
   });
 }

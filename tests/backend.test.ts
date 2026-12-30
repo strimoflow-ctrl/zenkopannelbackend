@@ -18,6 +18,8 @@ import {
   getPendingAdminMode,
   handleTelegramUpdate,
 } from "../src/bot/telegramBot";
+import { signR2Request } from "../src/services/r2Storage";
+import { TtlCache } from "../src/utils/cache";
 import { calculateFixedCommission } from "../src/services/settlementService";
 import { computeGatewayHmac } from "../src/routes/gateway";
 import { env } from "../src/config/env";
@@ -163,6 +165,42 @@ test("4. Security headers, rate-limit headers, auth guard, and gateway HMAC chec
       pin: "1234",
     });
     assert.equal(unauthPinVerify.status, 401);
+
+    const unauthProofImg = await requestHttp(
+      server,
+      "GET",
+      "/api/orders/650000000000000000000001/proof-image"
+    );
+    assert.equal(unauthProofImg.status, 401);
+
+    const publicUploadsBlocked = await requestHttp(
+      server,
+      "GET",
+      "/uploads/proofs/test.jpg"
+    );
+    assert.notEqual(publicUploadsBlocked.status, 200);
+
+    // Bounded TTL cache eviction & expiry check
+    const c = new TtlCache<string>(2, 5000);
+    c.set("k1", "v1");
+    c.set("k2", "v2");
+    c.set("k3", "v3");
+    assert.equal(c.get("k1"), undefined);
+    assert.equal(c.get("k2"), "v2");
+    assert.equal(c.get("k3"), "v3");
+
+    // AWS SigV4 R2 request signing check (bucket & path-style URI)
+    if (env.r2.endpoint && env.r2.accessKeyId) {
+      const signed = signR2Request({
+        method: "PUT",
+        key: "proofs/usr_1/test.jpg",
+        body: Buffer.from("img"),
+        contentType: "image/jpeg",
+      });
+      assert.ok(signed.url.endsWith(`/${env.r2.bucketName}/proofs/usr_1/test.jpg`));
+      assert.ok(signed.headers.Authorization.startsWith("AWS4-HMAC-SHA256 "));
+      assert.ok(signed.headers["x-amz-date"].length > 8);
+    }
 
     // Gateway webhook rejects invalid HMAC signature
     const badHook = await requestHttp(

@@ -6,26 +6,25 @@ import multer from "multer";
 import { env, round2 } from "../config/env";
 import { AuthenticatedRequest, requireUserAuth } from "../middleware/auth";
 import { orderCreateLimiter } from "../middleware/security";
-import { OrderModel } from "../models/Order";
+import { OrderModel, type IOrder } from "../models/Order";
 import { calculateFixedCommission } from "../services/settlementService";
+import {
+  getObjectFromR2,
+  isR2Configured,
+  uploadBufferToR2,
+} from "../services/r2Storage";
+import {
+  configCache,
+  invalidateUserCaches,
+  ordersCache,
+  proofImageCache,
+} from "../utils/cache";
 import { extractDeviceTelemetry } from "../utils/deviceFingerprint";
 
 export const ordersRouter = Router();
 
-const uploadDir = path.resolve(process.cwd(), "uploads", "proofs");
-fs.mkdirSync(uploadDir, { recursive: true });
-
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, uploadDir),
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    const safeExt = [".jpg", ".jpeg", ".png", ".webp"].includes(ext) ? ext : ".jpg";
-    cb(null, `proof_${Date.now()}_${crypto.randomBytes(6).toString("hex")}${safeExt}`);
-  },
-});
-
 const uploadProof = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 }, // 5 MB max
   fileFilter: (_req, file, cb) => {
     const okMime = ["image/jpeg", "image/png", "image/webp"].includes(file.mimetype);
@@ -38,30 +37,44 @@ const uploadProof = multer({
 });
 
 ordersRouter.get("/config", (_req, res) => {
-  res.json({
-    success: true,
-    code: 200,
-    data: {
-      fixedCommissionPercent: env.rates.fixedCommissionPercent,
-      usdtEnabled: env.gateway.usdtEnabled,
-      minOrderInr: env.gateway.minOrderInr,
-      maxOrderInr: env.gateway.maxOrderInr,
-      minWithdrawInr: env.gateway.minWithdrawInr,
-      maxWithdrawInr: env.gateway.maxWithdrawInr,
-      maxPendingOrders: env.gateway.maxPendingOrders,
-      maxPendingWithdrawals: env.gateway.maxPendingWithdrawals,
-      maxBanksPerUser: env.gateway.maxBanksPerUser,
-      usdtNetwork: env.gateway.usdtNetwork,
-    },
-  });
+  res.setHeader("Cache-Control", "public, max-age=60");
+  const cached = configCache.get("orders_config");
+  if (cached) {
+    res.json({ success: true, code: 200, data: cached });
+    return;
+  }
+
+  const data = {
+    fixedCommissionPercent: env.rates.fixedCommissionPercent,
+    usdtEnabled: env.gateway.usdtEnabled,
+    minOrderInr: env.gateway.minOrderInr,
+    maxOrderInr: env.gateway.maxOrderInr,
+    minWithdrawInr: env.gateway.minWithdrawInr,
+    maxWithdrawInr: env.gateway.maxWithdrawInr,
+    maxPendingOrders: env.gateway.maxPendingOrders,
+    maxPendingWithdrawals: env.gateway.maxPendingWithdrawals,
+    maxBanksPerUser: env.gateway.maxBanksPerUser,
+    usdtNetwork: env.gateway.usdtNetwork,
+  };
+  configCache.set("orders_config", data);
+  res.json({ success: true, code: 200, data });
 });
 
 ordersRouter.use(requireUserAuth);
 
 ordersRouter.get("/", async (req: AuthenticatedRequest, res) => {
-  const list = await OrderModel.find({ userId: req.user!.uid })
+  const uid = req.user!.uid;
+  const cached = ordersCache.get(uid);
+  if (cached) {
+    res.json({ success: true, code: 200, data: cached });
+    return;
+  }
+
+  const list = await OrderModel.find({ userId: uid })
     .sort({ createdAt: -1 })
-    .limit(100);
+    .limit(100)
+    .lean();
+  ordersCache.set(uid, list);
   res.json({ success: true, code: 200, data: list });
 });
 
@@ -94,8 +107,9 @@ ordersRouter.post("/", orderCreateLimiter, async (req: AuthenticatedRequest, res
     return;
   }
 
+  const uid = req.user!.uid;
   const pendingCount = await OrderModel.countDocuments({
-    userId: req.user!.uid,
+    userId: uid,
     status: "PENDING",
   });
   if (pendingCount >= env.gateway.maxPendingOrders) {
@@ -126,7 +140,7 @@ ordersRouter.post("/", orderCreateLimiter, async (req: AuthenticatedRequest, res
 
   const order = await OrderModel.create({
     orderNo,
-    userId: req.user!.uid,
+    userId: uid,
     assetType,
     payAmount,
     commissionPercent,
@@ -141,24 +155,18 @@ ordersRouter.post("/", orderCreateLimiter, async (req: AuthenticatedRequest, res
     deviceId: telemetry.deviceId,
   });
 
+  invalidateUserCaches(uid);
   res.status(201).json({ success: true, code: 201, data: order });
 });
-
-function cleanupUploadedFile(filePath?: string): void {
-  if (!filePath) return;
-  try {
-    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-  } catch {}
-}
 
 ordersRouter.post(
   "/:id/submit-proof",
   orderCreateLimiter,
   uploadProof.single("screenshot"),
   async (req: AuthenticatedRequest, res) => {
+    const uid = req.user!.uid;
     const utr = String(req.body?.utr || "").trim();
     if (!/^[A-Za-z0-9]{8,40}$/.test(utr)) {
-      cleanupUploadedFile(req.file?.path);
       res.status(400).json({
         success: false,
         code: 400,
@@ -166,7 +174,7 @@ ordersRouter.post(
       });
       return;
     }
-    if (!req.file) {
+    if (!req.file || !req.file.buffer) {
       res.status(400).json({
         success: false,
         code: 400,
@@ -177,15 +185,13 @@ ordersRouter.post(
 
     const order = await OrderModel.findOne({
       _id: req.params.id,
-      userId: req.user!.uid,
+      userId: uid,
     });
     if (!order) {
-      cleanupUploadedFile(req.file.path);
       res.status(404).json({ success: false, code: 404, error: "Order not found." });
       return;
     }
     if (order.status !== "PENDING") {
-      cleanupUploadedFile(req.file.path);
       res.status(400).json({
         success: false,
         code: 400,
@@ -194,10 +200,9 @@ ordersRouter.post(
       return;
     }
 
-    // Global UTR duplicate check across ALL users
-    const dupUtr = await OrderModel.findOne({ utr });
+    // Global UTR duplicate check across ALL users before uploading to R2
+    const dupUtr = await OrderModel.findOne({ utr }).lean();
     if (dupUtr) {
-      cleanupUploadedFile(req.file.path);
       res.status(409).json({
         success: false,
         code: 409,
@@ -206,11 +211,98 @@ ordersRouter.post(
       return;
     }
 
+    const ext = req.file.mimetype === "image/png" ? "png" : req.file.mimetype === "image/webp" ? "webp" : "jpg";
+    const fileToken = `${Date.now()}_${crypto.randomBytes(6).toString("hex")}.${ext}`;
+    const objectKey = `${env.r2.keyPrefix}/${uid}/${order._id}_${fileToken}`;
+
+    if (isR2Configured()) {
+      await uploadBufferToR2({
+        key: objectKey,
+        body: req.file.buffer,
+        contentType: req.file.mimetype,
+      });
+      order.screenshotKey = objectKey;
+    } else {
+      const localDir = path.resolve(process.cwd(), "uploads", "proofs");
+      fs.mkdirSync(localDir, { recursive: true });
+      const fileName = `proof_${order._id}_${fileToken}`;
+      fs.writeFileSync(path.join(localDir, fileName), req.file.buffer);
+      order.screenshotKey = `local:${fileName}`;
+    }
+
+    // Never expose raw Cloudflare R2 bucket/URL — serve only via authenticated backend proxy
+    order.screenshotUrl = `/api/orders/${order._id}/proof-image`;
     order.utr = utr;
-    order.screenshotUrl = `/uploads/proofs/${req.file.filename}`;
     order.status = "VERIFYING";
     await order.save();
 
-    res.json({ success: true, code: 200, data: order });
+    proofImageCache.set(String(order._id), {
+      buffer: req.file.buffer,
+      contentType: req.file.mimetype,
+    });
+    invalidateUserCaches(uid);
+
+    const safeOrder = order.toObject();
+    delete safeOrder.screenshotKey;
+    res.json({ success: true, code: 200, data: safeOrder });
   }
 );
+
+/**
+ * Private authenticated screenshot viewer:
+ * Only the owning user can stream their payment screenshot; bucket & keys stay 100% hidden.
+ */
+ordersRouter.get("/:id/proof-image", async (req: AuthenticatedRequest, res) => {
+  const uid = req.user!.uid;
+  const order = await OrderModel.findOne({ _id: req.params.id, userId: uid })
+    .select("+screenshotKey userId screenshotUrl")
+    .lean<IOrder | null>();
+
+  if (!order || (!order.screenshotKey && !order.screenshotUrl)) {
+    res.status(404).json({ success: false, code: 404, error: "Screenshot not found." });
+    return;
+  }
+
+  const orderId = String(order._id);
+  const cached = proofImageCache.get(orderId);
+  if (cached) {
+    res.setHeader("Content-Type", cached.contentType);
+    res.setHeader("Cache-Control", "private, max-age=300");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.send(cached.buffer);
+    return;
+  }
+
+  const key = order.screenshotKey || "";
+  if (key.startsWith("local:")) {
+    const fileName = key.slice(6);
+    const fullPath = path.resolve(process.cwd(), "uploads", "proofs", fileName);
+    if (!fs.existsSync(fullPath)) {
+      res.status(404).json({ success: false, code: 404, error: "File not found." });
+      return;
+    }
+    const buf = fs.readFileSync(fullPath);
+    res.setHeader("Content-Type", "image/jpeg");
+    res.setHeader("Cache-Control", "private, max-age=300");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.send(buf);
+    return;
+  }
+
+  if (key && isR2Configured()) {
+    try {
+      const obj = await getObjectFromR2(key);
+      proofImageCache.set(orderId, obj);
+      res.setHeader("Content-Type", obj.contentType);
+      res.setHeader("Cache-Control", "private, max-age=300");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.send(obj.buffer);
+      return;
+    } catch {
+      res.status(404).json({ success: false, code: 404, error: "Image unavailable." });
+      return;
+    }
+  }
+
+  res.status(404).json({ success: false, code: 404, error: "Screenshot not found." });
+});

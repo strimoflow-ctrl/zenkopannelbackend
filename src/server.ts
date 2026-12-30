@@ -4,8 +4,9 @@ import cors from "cors";
 import compression from "compression";
 import mongoose from "mongoose";
 import dns from "node:dns";
-import path from "node:path";
 import { env } from "./config/env";
+import { isR2Configured } from "./services/r2Storage";
+import { getCacheStats } from "./utils/cache";
 import {
   blockBannedIps,
   globalDdosLimiter,
@@ -55,7 +56,7 @@ export function createApp(): express.Express {
   app.use(express.urlencoded({ extended: true, limit: "512kb" }));
   app.use(sanitizeNoSqlInput);
 
-  app.use("/uploads", express.static(path.resolve(process.cwd(), "uploads")));
+  // Payment screenshots are NEVER exposed publicly; only served via authenticated /api/orders/:id/proof-image
   app.use("/api", blockBannedIps, globalDdosLimiter);
 
   app.get("/api/health", (_req, res) => {
@@ -65,6 +66,8 @@ export function createApp(): express.Express {
       mongoConnected: mongoose.connection.readyState === 1,
       dbName: mongoose.connection.name || "zenko_db",
       fixedCommissionPercent: env.rates.fixedCommissionPercent,
+      r2Storage: isR2Configured(),
+      cache: getCacheStats(),
       timestamp: new Date().toISOString(),
     });
   });
@@ -101,17 +104,19 @@ export async function connectAndSyncDatabase(): Promise<void> {
       "Missing MONGODB_URI or JWT_SECRET in environment variables (.env)."
     );
   }
+  const mongoOpts = {
+    maxPoolSize: 50,
+    minPoolSize: 5,
+    serverSelectionTimeoutMS: 8000,
+    socketTimeoutMS: 30000,
+  };
   try {
-    await mongoose.connect(env.mongodbUri, {
-      serverSelectionTimeoutMS: 10000,
-    });
+    await mongoose.connect(env.mongodbUri, mongoOpts);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.includes("querySrv") || msg.includes("ECONNREFUSED")) {
       dns.setServers(["8.8.8.8", "1.1.1.1"]);
-      await mongoose.connect(env.mongodbUri, {
-        serverSelectionTimeoutMS: 10000,
-      });
+      await mongoose.connect(env.mongodbUri, mongoOpts);
     } else {
       throw err;
     }

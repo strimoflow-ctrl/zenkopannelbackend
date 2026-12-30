@@ -8,6 +8,7 @@ import { BankAccountModel } from "../models/BankAccount";
 import { OrderModel } from "../models/Order";
 import { WithdrawalModel } from "../models/Withdrawal";
 import { SecurityLogModel } from "../models/Ledger";
+import { invalidateUserCaches } from "../utils/cache";
 import {
   authRateLimiter,
   banIpOrSubnet,
@@ -378,10 +379,11 @@ authRouter.post("/login", authRateLimiter, requireSignedAppClient, async (req, r
 
   const [, banks, orders, withdrawals] = await Promise.all([
     user.save(),
-    BankAccountModel.find({ userId: user.uid }).sort({ isPrimary: -1, createdAt: -1 }),
-    OrderModel.find({ userId: user.uid }).sort({ createdAt: -1 }).limit(100),
-    WithdrawalModel.find({ userId: user.uid }).sort({ createdAt: -1 }).limit(100),
+    BankAccountModel.find({ userId: user.uid }).sort({ isPrimary: -1, createdAt: -1 }).lean(),
+    OrderModel.find({ userId: user.uid }).sort({ createdAt: -1 }).limit(100).lean(),
+    WithdrawalModel.find({ userId: user.uid }).sort({ createdAt: -1 }).limit(100).lean(),
   ]);
+  invalidateUserCaches(user.uid);
 
   const token = jwt.sign({ uid: user.uid, role: "USER" }, env.jwtSecret, {
     expiresIn: "30d",
@@ -450,6 +452,7 @@ authRouter.post("/change-password", requireUserAuth, async (req: AuthenticatedRe
 
   user.passwordHash = await bcrypt.hash(newPassword, 10);
   await user.save();
+  invalidateUserCaches(user.uid);
 
   const telemetry = extractDeviceTelemetry(req);
   void SecurityLogModel.create({
@@ -668,6 +671,7 @@ authRouter.post(
       user.failedLoginAttempts = 0;
       user.lockUntil = null;
       await user.save();
+      invalidateUserCaches(user.uid);
 
       void SecurityLogModel.create({
         userId: user.uid,
