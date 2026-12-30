@@ -43,10 +43,14 @@ ordersRouter.get("/config", (_req, res) => {
     code: 200,
     data: {
       fixedCommissionPercent: env.rates.fixedCommissionPercent,
+      usdtEnabled: env.gateway.usdtEnabled,
       minOrderInr: env.gateway.minOrderInr,
       maxOrderInr: env.gateway.maxOrderInr,
       minWithdrawInr: env.gateway.minWithdrawInr,
       maxWithdrawInr: env.gateway.maxWithdrawInr,
+      maxPendingOrders: env.gateway.maxPendingOrders,
+      maxPendingWithdrawals: env.gateway.maxPendingWithdrawals,
+      maxBanksPerUser: env.gateway.maxBanksPerUser,
       usdtNetwork: env.gateway.usdtNetwork,
     },
   });
@@ -69,6 +73,14 @@ ordersRouter.post("/", orderCreateLimiter, async (req: AuthenticatedRequest, res
     res.status(400).json({ success: false, code: 400, error: "Invalid assetType" });
     return;
   }
+  if (assetType === "USDT" && !env.gateway.usdtEnabled) {
+    res.status(400).json({
+      success: false,
+      code: 400,
+      error: "USDT orders are currently unavailable. Please use INR orders.",
+    });
+    return;
+  }
   if (
     !Number.isFinite(rawAmt) ||
     rawAmt < env.gateway.minOrderInr ||
@@ -78,6 +90,19 @@ ordersRouter.post("/", orderCreateLimiter, async (req: AuthenticatedRequest, res
       success: false,
       code: 400,
       error: `Amount must be between ₹${env.gateway.minOrderInr} and ₹${env.gateway.maxOrderInr}.`,
+    });
+    return;
+  }
+
+  const pendingCount = await OrderModel.countDocuments({
+    userId: req.user!.uid,
+    status: "PENDING",
+  });
+  if (pendingCount >= env.gateway.maxPendingOrders) {
+    res.status(400).json({
+      success: false,
+      code: 400,
+      error: `Maximum ${env.gateway.maxPendingOrders} unpaid pending orders allowed at once. Complete your pending order first.`,
     });
     return;
   }
@@ -119,12 +144,21 @@ ordersRouter.post("/", orderCreateLimiter, async (req: AuthenticatedRequest, res
   res.status(201).json({ success: true, code: 201, data: order });
 });
 
+function cleanupUploadedFile(filePath?: string): void {
+  if (!filePath) return;
+  try {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch {}
+}
+
 ordersRouter.post(
   "/:id/submit-proof",
+  orderCreateLimiter,
   uploadProof.single("screenshot"),
   async (req: AuthenticatedRequest, res) => {
     const utr = String(req.body?.utr || "").trim();
     if (!/^[A-Za-z0-9]{8,40}$/.test(utr)) {
+      cleanupUploadedFile(req.file?.path);
       res.status(400).json({
         success: false,
         code: 400,
@@ -146,10 +180,12 @@ ordersRouter.post(
       userId: req.user!.uid,
     });
     if (!order) {
+      cleanupUploadedFile(req.file.path);
       res.status(404).json({ success: false, code: 404, error: "Order not found." });
       return;
     }
     if (order.status !== "PENDING") {
+      cleanupUploadedFile(req.file.path);
       res.status(400).json({
         success: false,
         code: 400,
@@ -161,6 +197,7 @@ ordersRouter.post(
     // Global UTR duplicate check across ALL users
     const dupUtr = await OrderModel.findOne({ utr });
     if (dupUtr) {
+      cleanupUploadedFile(req.file.path);
       res.status(409).json({
         success: false,
         code: 409,

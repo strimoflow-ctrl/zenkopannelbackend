@@ -1,5 +1,7 @@
 import { Router } from "express";
+import { env } from "../config/env";
 import { AuthenticatedRequest, requireUserAuth } from "../middleware/auth";
+import { bankRateLimiter } from "../middleware/security";
 import { BankAccountModel } from "../models/BankAccount";
 
 export const bankRouter = Router();
@@ -13,7 +15,7 @@ bankRouter.get("/", async (req: AuthenticatedRequest, res) => {
   res.json({ success: true, code: 200, data: banks });
 });
 
-bankRouter.post("/", async (req: AuthenticatedRequest, res) => {
+bankRouter.post("/", bankRateLimiter, async (req: AuthenticatedRequest, res) => {
   const userId = req.user!.uid;
   const bankName = String(req.body?.bankName || "").trim();
   const accountHolder = String(req.body?.accountHolder || "").trim().toUpperCase();
@@ -55,11 +57,11 @@ bankRouter.post("/", async (req: AuthenticatedRequest, res) => {
   }
 
   const count = await BankAccountModel.countDocuments({ userId });
-  if (count >= 5) {
+  if (count >= env.gateway.maxBanksPerUser) {
     res.status(400).json({
       success: false,
       code: 400,
-      error: "Maximum 5 bank accounts allowed per user.",
+      error: `Maximum ${env.gateway.maxBanksPerUser} bank accounts allowed. Delete an old bank first.`,
     });
     return;
   }
@@ -87,7 +89,7 @@ bankRouter.post("/", async (req: AuthenticatedRequest, res) => {
   res.status(201).json({ success: true, code: 201, data: created });
 });
 
-bankRouter.put("/:id/primary", async (req: AuthenticatedRequest, res) => {
+bankRouter.put("/:id/primary", bankRateLimiter, async (req: AuthenticatedRequest, res) => {
   const userId = req.user!.uid;
   const target = await BankAccountModel.findOne({ _id: req.params.id, userId });
   if (!target) {
@@ -101,7 +103,7 @@ bankRouter.put("/:id/primary", async (req: AuthenticatedRequest, res) => {
   res.json({ success: true, code: 200, data: target });
 });
 
-bankRouter.delete("/:id", async (req: AuthenticatedRequest, res) => {
+bankRouter.delete("/:id", bankRateLimiter, async (req: AuthenticatedRequest, res) => {
   const userId = req.user!.uid;
   const deleted = await BankAccountModel.findOneAndDelete({ _id: req.params.id, userId });
   if (!deleted) {

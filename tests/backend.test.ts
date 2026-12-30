@@ -147,6 +147,14 @@ test("4. Security headers, rate-limit headers, auth guard, and gateway HMAC chec
     assert.equal(health.body.fixedCommissionPercent, 10);
     assert.equal(health.headers["x-content-type-options"], "nosniff");
 
+    // Orders public config reflects disabled USDT & limits
+    const cfg = await requestHttp(server, "GET", "/api/orders/config");
+    assert.equal(cfg.status, 200);
+    assert.equal(cfg.body.data.usdtEnabled, false);
+    assert.equal(cfg.body.data.maxBanksPerUser, 5);
+    assert.equal(cfg.body.data.maxPendingOrders, 5);
+    assert.equal(cfg.body.data.maxPendingWithdrawals, 3);
+
     // Protected route rejects unauthenticated access
     const unauth = await requestHttp(server, "GET", "/api/user/profile");
     assert.equal(unauth.status, 401);

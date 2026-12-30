@@ -60,6 +60,23 @@ withdrawalsRouter.post("/", withdrawRateLimiter, async (req: AuthenticatedReques
     if (!user || !bank) {
       return { status: 404, error: "User or selected bank account not found." };
     }
+    const pendingWithdrawals = await WithdrawalModel.countDocuments({
+      userId,
+      status: { $in: ["PENDING", "PROCESSING"] },
+    });
+    if (pendingWithdrawals >= env.gateway.maxPendingWithdrawals) {
+      return {
+        status: 400,
+        error: `Maximum ${env.gateway.maxPendingWithdrawals} active pending withdrawals allowed at a time.`,
+      };
+    }
+
+    if (env.gateway.requireWithdrawPin && !user.pinHash) {
+      return {
+        status: 400,
+        error: "Please set your 4-digit Transaction PIN in My -> Set PIN before withdrawing.",
+      };
+    }
     if (user.pinHash) {
       if (!/^\d{4}$/.test(pin)) {
         return { status: 400, error: "4-digit Transaction PIN is required." };

@@ -400,3 +400,29 @@ export const withdrawRateLimiter = rateLimit({
     error: "Too many withdrawal attempts. Please wait before trying again.",
   },
 });
+
+export const bankRateLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 15,
+  keyGenerator: (req) => extractClientIp(req),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    code: 429,
+    error: "Too many bank account changes. Please wait a few minutes.",
+  },
+});
+
+export const pinRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  keyGenerator: (req) => extractClientIp(req),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    code: 429,
+    error: "Too many PIN attempts. Please wait 15 minutes.",
+  },
+});
