@@ -384,7 +384,7 @@ export const orderCreateLimiter = rateLimit({
   message: {
     success: false,
     code: 429,
-    error: "Order creation rate limit exceeded. Wait a few minutes.",
+    error: "Too many orders created. Please wait a few minutes.",
   },
 });
 

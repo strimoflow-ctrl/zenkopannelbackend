@@ -4,6 +4,9 @@ import crypto from "node:crypto";
 import jwt from "jsonwebtoken";
 import { env } from "../config/env";
 import { UserModel } from "../models/User";
+import { BankAccountModel } from "../models/BankAccount";
+import { OrderModel } from "../models/Order";
+import { WithdrawalModel } from "../models/Withdrawal";
 import { SecurityLogModel } from "../models/Ledger";
 import {
   authRateLimiter,
@@ -214,7 +217,7 @@ authRouter.post("/signup", authRateLimiter, requireSignedAppClient, async (req, 
   }
 
   const uid = `usr_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
-  const passwordHash = await bcrypt.hash(password, 12);
+  const passwordHash = await bcrypt.hash(password, 10);
 
   const user = await UserModel.create({
     uid,
@@ -243,7 +246,7 @@ authRouter.post("/signup", authRateLimiter, requireSignedAppClient, async (req, 
     ],
   });
 
-  await SecurityLogModel.create({
+  void SecurityLogModel.create({
     userId: user.uid,
     phone: user.phone,
     event: "SIGNUP_SUCCESS",
@@ -252,7 +255,7 @@ authRouter.post("/signup", authRateLimiter, requireSignedAppClient, async (req, 
     deviceModel: user.deviceModel,
     deviceFingerprint: telemetry.deviceFingerprint,
     detail: "User registered cleanly",
-  });
+  }).catch(() => {});
 
   const token = jwt.sign({ uid: user.uid, role: "USER" }, env.jwtSecret, {
     expiresIn: "30d",
@@ -261,7 +264,7 @@ authRouter.post("/signup", authRateLimiter, requireSignedAppClient, async (req, 
   res.status(201).json({
     success: true,
     code: 201,
-    data: { token, user: sanitizeUser(user) },
+    data: { token, user: sanitizeUser(user), banks: [], orders: [], withdrawals: [] },
   });
 });
 
@@ -338,7 +341,7 @@ authRouter.post("/login", authRateLimiter, requireSignedAppClient, async (req, r
 
   // Smooth device update on reinstall or device switch (log silently, never block valid user!)
   if (telemetry.deviceId && user.deviceId && telemetry.deviceId !== user.deviceId) {
-    await SecurityLogModel.create({
+    void SecurityLogModel.create({
       userId: user.uid,
       phone: user.phone,
       event: "DEVICE_UPDATED_ON_LOGIN",
@@ -347,7 +350,7 @@ authRouter.post("/login", authRateLimiter, requireSignedAppClient, async (req, r
       deviceModel: telemetry.deviceModel,
       deviceFingerprint: telemetry.deviceFingerprint,
       detail: `Device updated from ${user.deviceId} to ${telemetry.deviceId}`,
-    });
+    }).catch(() => {});
   }
 
   user.failedLoginAttempts = 0;
@@ -372,7 +375,13 @@ authRouter.post("/login", authRateLimiter, requireSignedAppClient, async (req, r
     },
     ...user.deviceHistory,
   ].slice(0, 15);
-  await user.save();
+
+  const [, banks, orders, withdrawals] = await Promise.all([
+    user.save(),
+    BankAccountModel.find({ userId: user.uid }).sort({ isPrimary: -1, createdAt: -1 }),
+    OrderModel.find({ userId: user.uid }).sort({ createdAt: -1 }).limit(100),
+    WithdrawalModel.find({ userId: user.uid }).sort({ createdAt: -1 }).limit(100),
+  ]);
 
   const token = jwt.sign({ uid: user.uid, role: "USER" }, env.jwtSecret, {
     expiresIn: "30d",
@@ -381,7 +390,7 @@ authRouter.post("/login", authRateLimiter, requireSignedAppClient, async (req, r
   res.json({
     success: true,
     code: 200,
-    data: { token, user: sanitizeUser(user) },
+    data: { token, user: sanitizeUser(user), banks, orders, withdrawals },
   });
 });
 
@@ -439,11 +448,11 @@ authRouter.post("/change-password", requireUserAuth, async (req: AuthenticatedRe
     }
   }
 
-  user.passwordHash = await bcrypt.hash(newPassword, 12);
+  user.passwordHash = await bcrypt.hash(newPassword, 10);
   await user.save();
 
   const telemetry = extractDeviceTelemetry(req);
-  await SecurityLogModel.create({
+  void SecurityLogModel.create({
     userId: user.uid,
     phone: user.phone,
     event: pin ? "PASSWORD_CHANGED_VIA_PIN" : "PASSWORD_CHANGED",
@@ -452,7 +461,7 @@ authRouter.post("/change-password", requireUserAuth, async (req: AuthenticatedRe
     deviceModel: telemetry.deviceModel,
     deviceFingerprint: telemetry.deviceFingerprint,
     detail: "Authenticated password update",
-  });
+  }).catch(() => {});
 
   res.json({ success: true, code: 200, message: "Password updated successfully." });
 });
@@ -655,12 +664,12 @@ authRouter.post(
         return;
       }
 
-      user.passwordHash = await bcrypt.hash(newPassword, 12);
+      user.passwordHash = await bcrypt.hash(newPassword, 10);
       user.failedLoginAttempts = 0;
       user.lockUntil = null;
       await user.save();
 
-      await SecurityLogModel.create({
+      void SecurityLogModel.create({
         userId: user.uid,
         phone: user.phone,
         event: "PASSWORD_RESET_VIA_PIN",
@@ -669,7 +678,7 @@ authRouter.post(
         deviceModel: telemetry.deviceModel,
         deviceFingerprint: telemetry.deviceFingerprint,
         detail: "Password reset via Transaction PIN verification",
-      });
+      }).catch(() => {});
 
       res.json({
         success: true,
