@@ -387,30 +387,301 @@ authRouter.post("/login", authRateLimiter, requireSignedAppClient, async (req, r
 
 authRouter.post("/change-password", requireUserAuth, async (req: AuthenticatedRequest, res) => {
   const currentPassword = String(req.body?.currentPassword || "");
+  const pin = String(req.body?.pin || "").trim();
   const newPassword = String(req.body?.newPassword || "");
   const confirmPassword = String(req.body?.confirmPassword || "");
 
-  if (newPassword.length < 6 || newPassword !== confirmPassword) {
+  if (newPassword.length < 6 || newPassword.length > 72 || newPassword !== confirmPassword) {
     res.status(400).json({
       success: false,
       code: 400,
-      error: "New password must be >= 6 chars and match confirmation.",
+      error: "New password must be 6–72 chars and match confirmation.",
     });
     return;
   }
 
   const user = req.user!;
-  const ok = await bcrypt.compare(currentPassword, user.passwordHash);
-  if (!ok) {
-    res.status(401).json({
-      success: false,
-      code: 401,
-      error: "Current password is incorrect.",
-    });
-    return;
+  if (pin) {
+    if (!user.pinHash) {
+      res.status(400).json({
+        success: false,
+        code: 400,
+        error: "Transaction PIN is not set on this account.",
+      });
+      return;
+    }
+    if (!/^\d{4}$/.test(pin)) {
+      res.status(400).json({
+        success: false,
+        code: 400,
+        error: "Enter a valid 4-digit Transaction PIN.",
+      });
+      return;
+    }
+    const pinOk = await bcrypt.compare(pin, user.pinHash);
+    if (!pinOk) {
+      res.status(401).json({
+        success: false,
+        code: 401,
+        error: "Incorrect 4-digit Transaction PIN.",
+      });
+      return;
+    }
+  } else {
+    const ok = await bcrypt.compare(currentPassword, user.passwordHash);
+    if (!ok) {
+      res.status(401).json({
+        success: false,
+        code: 401,
+        error: "Current password is incorrect.",
+      });
+      return;
+    }
   }
 
   user.passwordHash = await bcrypt.hash(newPassword, 12);
   await user.save();
+
+  const telemetry = extractDeviceTelemetry(req);
+  await SecurityLogModel.create({
+    userId: user.uid,
+    phone: user.phone,
+    event: pin ? "PASSWORD_CHANGED_VIA_PIN" : "PASSWORD_CHANGED",
+    ip: telemetry.clientIp,
+    deviceId: telemetry.deviceId,
+    deviceModel: telemetry.deviceModel,
+    deviceFingerprint: telemetry.deviceFingerprint,
+    detail: "Authenticated password update",
+  });
+
   res.json({ success: true, code: 200, message: "Password updated successfully." });
 });
+
+/**
+ * Forgot Password Step 1: Check registered phone & whether 4-digit PIN exists
+ */
+authRouter.post(
+  "/forgot-password/check",
+  authRateLimiter,
+  requireSignedAppClient,
+  async (req, res) => {
+    const phone = String(req.body?.phone || "").trim();
+    if (!/^[6-9]\d{9}$/.test(phone)) {
+      res.status(400).json({
+        success: false,
+        code: 400,
+        error: "Enter a valid 10-digit Indian mobile number.",
+      });
+      return;
+    }
+
+    const user = await UserModel.findOne({ phone });
+    if (!user) {
+      res.status(404).json({
+        success: false,
+        code: 404,
+        error: "No account found with this phone number.",
+      });
+      return;
+    }
+    if (user.status === "BANNED" || user.status === "FROZEN") {
+      res.status(403).json({
+        success: false,
+        code: 403,
+        error: `Account is ${user.status}.`,
+      });
+      return;
+    }
+    if (!user.pinHash) {
+      res.status(400).json({
+        success: false,
+        code: 400,
+        error: "No 4-digit Transaction PIN is set on this account.",
+      });
+      return;
+    }
+
+    res.json({
+      success: true,
+      code: 200,
+      data: { phone, pinRequired: true },
+    });
+  }
+);
+
+/**
+ * Forgot Password Step 2: Verify 4-digit Transaction PIN (rate-limited + 5-strike lock)
+ */
+authRouter.post(
+  "/forgot-password/verify-pin",
+  authRateLimiter,
+  requireSignedAppClient,
+  async (req, res) => {
+    const phone = String(req.body?.phone || "").trim();
+    const pin = String(req.body?.pin || "").trim();
+    const telemetry = extractDeviceTelemetry(req);
+
+    if (!/^[6-9]\d{9}$/.test(phone) || !/^\d{4}$/.test(pin)) {
+      res.status(400).json({
+        success: false,
+        code: 400,
+        error: "Valid 10-digit phone number and 4-digit PIN are required.",
+      });
+      return;
+    }
+
+    const user = await UserModel.findOne({ phone });
+    if (!user || !user.pinHash) {
+      res.status(404).json({
+        success: false,
+        code: 404,
+        error: "Account or Transaction PIN not found.",
+      });
+      return;
+    }
+
+    if (user.lockUntil && user.lockUntil.getTime() > Date.now()) {
+      const mins = Math.ceil((user.lockUntil.getTime() - Date.now()) / 60000);
+      res.status(429).json({
+        success: false,
+        code: 429,
+        error: `Too many wrong attempts. Retry in ${mins} min.`,
+      });
+      return;
+    }
+
+    const pinOk = await bcrypt.compare(pin, user.pinHash);
+    if (!pinOk) {
+      user.failedLoginAttempts += 1;
+      if (user.failedLoginAttempts >= 5) {
+        user.lockUntil = new Date(Date.now() + 15 * 60 * 1000);
+        await SecurityLogModel.create({
+          userId: user.uid,
+          phone: user.phone,
+          event: "FORGOT_PWD_PIN_LOCKED",
+          ip: telemetry.clientIp,
+          deviceId: telemetry.deviceId,
+          deviceModel: telemetry.deviceModel,
+          deviceFingerprint: telemetry.deviceFingerprint,
+          detail: "5 consecutive wrong PIN attempts during password reset",
+        });
+      }
+      await user.save();
+      res.status(401).json({
+        success: false,
+        code: 401,
+        error: "Incorrect 4-digit Transaction PIN.",
+      });
+      return;
+    }
+
+    user.failedLoginAttempts = 0;
+    user.lockUntil = null;
+    await user.save();
+
+    const resetToken = jwt.sign(
+      { uid: user.uid, purpose: "PWD_RESET" },
+      env.jwtSecret,
+      { expiresIn: "5m" }
+    );
+
+    res.json({
+      success: true,
+      code: 200,
+      data: { resetToken },
+    });
+  }
+);
+
+/**
+ * Forgot Password Step 3: Reset password using short-lived verified resetToken
+ */
+authRouter.post(
+  "/forgot-password/reset",
+  authRateLimiter,
+  requireSignedAppClient,
+  async (req, res) => {
+    const resetToken = String(req.body?.resetToken || "").trim();
+    const newPassword = String(req.body?.newPassword || "");
+    const confirmPassword = String(req.body?.confirmPassword || "");
+    const telemetry = extractDeviceTelemetry(req);
+
+    if (!resetToken) {
+      res.status(400).json({
+        success: false,
+        code: 400,
+        error: "Reset session expired. Please verify your PIN again.",
+      });
+      return;
+    }
+    if (newPassword.length < 6 || newPassword.length > 72) {
+      res.status(400).json({
+        success: false,
+        code: 400,
+        error: "Password must be between 6 and 72 characters.",
+      });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      res.status(400).json({
+        success: false,
+        code: 400,
+        error: "Passwords do not match.",
+      });
+      return;
+    }
+
+    try {
+      const decoded = jwt.verify(resetToken, env.jwtSecret) as {
+        uid?: string;
+        purpose?: string;
+      };
+      if (!decoded.uid || decoded.purpose !== "PWD_RESET") {
+        res.status(401).json({
+          success: false,
+          code: 401,
+          error: "Invalid reset token.",
+        });
+        return;
+      }
+
+      const user = await UserModel.findOne({ uid: decoded.uid });
+      if (!user) {
+        res.status(404).json({
+          success: false,
+          code: 404,
+          error: "Account not found.",
+        });
+        return;
+      }
+
+      user.passwordHash = await bcrypt.hash(newPassword, 12);
+      user.failedLoginAttempts = 0;
+      user.lockUntil = null;
+      await user.save();
+
+      await SecurityLogModel.create({
+        userId: user.uid,
+        phone: user.phone,
+        event: "PASSWORD_RESET_VIA_PIN",
+        ip: telemetry.clientIp,
+        deviceId: telemetry.deviceId,
+        deviceModel: telemetry.deviceModel,
+        deviceFingerprint: telemetry.deviceFingerprint,
+        detail: "Password reset via Transaction PIN verification",
+      });
+
+      res.json({
+        success: true,
+        code: 200,
+        message: "Password updated successfully. You can now sign in.",
+      });
+    } catch {
+      res.status(401).json({
+        success: false,
+        code: 401,
+        error: "Reset session expired. Please verify your PIN again.",
+      });
+    }
+  }
+);

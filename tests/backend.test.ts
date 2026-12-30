@@ -159,6 +159,11 @@ test("4. Security headers, rate-limit headers, auth guard, and gateway HMAC chec
     const unauth = await requestHttp(server, "GET", "/api/user/profile");
     assert.equal(unauth.status, 401);
 
+    const unauthPinVerify = await requestHttp(server, "POST", "/api/user/verify-pin", {
+      pin: "1234",
+    });
+    assert.equal(unauthPinVerify.status, 401);
+
     // Gateway webhook rejects invalid HMAC signature
     const badHook = await requestHttp(
       server,
@@ -325,6 +330,40 @@ test("4. Security headers, rate-limit headers, auth guard, and gateway HMAC chec
     );
     assert.equal(okTgHook.status, 200);
     assert.equal(okTgHook.text, "ok");
+
+    // Unsigned forgot-password request rejected with 403; signed invalid phone rejected with 400
+    const rawForgot = await requestHttp(
+      server,
+      "POST",
+      "/api/auth/forgot-password/check",
+      { phone: "9876543210" },
+      { "x-forwarded-for": "198.51.100.40" }
+    );
+    assert.equal(rawForgot.status, 403);
+
+    const fTs = String(Math.floor(Date.now() / 1000));
+    const fNonce = "forgot_nonce_123456789";
+    const fSig = computeClientRequestSignature({
+      method: "POST",
+      path: "/api/auth/forgot-password/check",
+      ts: fTs,
+      nonce: fNonce,
+      deviceId,
+    });
+    const signedBadForgot = await requestHttp(
+      server,
+      "POST",
+      "/api/auth/forgot-password/check",
+      { phone: "123", deviceId },
+      {
+        "x-forwarded-for": "198.51.100.41",
+        "x-device-id": deviceId,
+        "x-zenko-ts": fTs,
+        "x-zenko-nonce": fNonce,
+        "x-zenko-sig": fSig,
+      }
+    );
+    assert.equal(signedBadForgot.status, 400);
 
     // Accidental forward without /setapk or /setaudio does NOT arm or overwrite
     await handleTelegramUpdate({

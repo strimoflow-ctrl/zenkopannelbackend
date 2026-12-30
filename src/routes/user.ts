@@ -50,7 +50,46 @@ userRouter.post("/pin", pinRateLimiter, async (req: AuthenticatedRequest, res) =
 
   user.pinHash = await bcrypt.hash(pin, 10);
   await user.save();
-  res.json({ success: true, code: 200, message: "Transaction PIN saved." });
+  res.json({
+    success: true,
+    code: 200,
+    message: "Transaction PIN saved.",
+    data: { hasTransactionPin: true },
+  });
+});
+
+userRouter.post("/verify-pin", pinRateLimiter, async (req: AuthenticatedRequest, res) => {
+  const pin = String(req.body?.pin || "").trim();
+  const user = req.user!;
+
+  if (!user.pinHash) {
+    res.status(400).json({
+      success: false,
+      code: 400,
+      error: "Please set your 4-digit Transaction PIN first.",
+    });
+    return;
+  }
+  if (!/^\d{4}$/.test(pin)) {
+    res.status(400).json({
+      success: false,
+      code: 400,
+      error: "Enter a valid 4-digit Transaction PIN.",
+    });
+    return;
+  }
+
+  const ok = await bcrypt.compare(pin, user.pinHash);
+  if (!ok) {
+    res.status(401).json({
+      success: false,
+      code: 401,
+      error: "Invalid 4-digit Transaction PIN.",
+    });
+    return;
+  }
+
+  res.json({ success: true, code: 200, message: "Transaction PIN verified." });
 });
 
 userRouter.get("/transactions", async (req: AuthenticatedRequest, res) => {
