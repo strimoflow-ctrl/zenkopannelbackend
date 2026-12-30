@@ -8,16 +8,21 @@ export interface TelegramInlineButton {
   url?: string;
 }
 
+export interface TelegramMediaMessage {
+  audio?: { file_id: string; file_name?: string; mime_type?: string };
+  voice?: { file_id: string; mime_type?: string };
+  document?: { file_id: string; file_name?: string; mime_type?: string };
+}
+
 export interface TelegramUpdate {
   update_id?: number;
-  message?: {
+  message?: TelegramMediaMessage & {
     message_id?: number;
     from?: { id: number; username?: string; first_name?: string };
     chat: { id: number; type?: string };
     text?: string;
-    audio?: { file_id: string; file_name?: string; mime_type?: string };
-    voice?: { file_id: string; mime_type?: string };
-    document?: { file_id: string; file_name?: string; mime_type?: string };
+    caption?: string;
+    reply_to_message?: TelegramMediaMessage;
   };
   callback_query?: {
     id: string;
@@ -40,6 +45,9 @@ const mediaCache: CachedMedia = {
   apkFileId: env.telegram.apkFileId,
   apkFileName: "Zenko.apk",
 };
+
+// Armed admin upload state: prevents accidental overwrites when forwarding files
+const pendingAdminUpload = new Map<number, { mode: "audio" | "apk"; expiresAt: number }>();
 
 let pollingActive = false;
 let pollingAbort: AbortController | null = null;
@@ -185,9 +193,87 @@ async function sendStartBundle(chatId: number): Promise<void> {
   }
 }
 
-function isTelegramAdmin(userId?: number): boolean {
+export function isTelegramAdmin(userId?: number): boolean {
   if (!userId) return false;
   return env.telegram.adminIds.includes(String(userId));
+}
+
+export function getPendingAdminMode(userId?: number): "audio" | "apk" | null {
+  if (!userId) return null;
+  const entry = pendingAdminUpload.get(userId);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    pendingAdminUpload.delete(userId);
+    return null;
+  }
+  return entry.mode;
+}
+
+async function applyAdminMediaUpdate(params: {
+  chatId: number;
+  adminId: number;
+  mode: "audio" | "apk";
+  mediaMsg: TelegramMediaMessage;
+}): Promise<boolean> {
+  const { chatId, adminId, mode, mediaMsg } = params;
+
+  if (mode === "audio") {
+    if (mediaMsg.audio) {
+      await saveBotMediaToDb(
+        { audioFileId: mediaMsg.audio.file_id, audioType: "audio" },
+        String(adminId)
+      );
+      pendingAdminUpload.delete(adminId);
+      await callTelegramApi("sendMessage", {
+        chat_id: chatId,
+        text: `✅ Official Audio updated!\n\n\`TG_AUDIO_FILE_ID=${mediaMsg.audio.file_id}\`\n\`TG_AUDIO_TYPE=audio\``,
+        parse_mode: "Markdown",
+      });
+      return true;
+    }
+    if (mediaMsg.voice) {
+      await saveBotMediaToDb(
+        { audioFileId: mediaMsg.voice.file_id, audioType: "voice" },
+        String(adminId)
+      );
+      pendingAdminUpload.delete(adminId);
+      await callTelegramApi("sendMessage", {
+        chat_id: chatId,
+        text: `✅ Official Voice guide updated!\n\n\`TG_AUDIO_FILE_ID=${mediaMsg.voice.file_id}\`\n\`TG_AUDIO_TYPE=voice\``,
+        parse_mode: "Markdown",
+      });
+      return true;
+    }
+    await callTelegramApi("sendMessage", {
+      chat_id: chatId,
+      text: "⚠️ Please send an Audio or Voice file for /setaudio (or send /cancel).",
+    });
+    return true;
+  }
+
+  if (mode === "apk") {
+    if (mediaMsg.document) {
+      const fileName = mediaMsg.document.file_name || "Zenko.apk";
+      await saveBotMediaToDb(
+        { apkFileId: mediaMsg.document.file_id, apkFileName: fileName },
+        String(adminId)
+      );
+      pendingAdminUpload.delete(adminId);
+      await callTelegramApi("sendMessage", {
+        chat_id: chatId,
+        text: `✅ Official APK updated (${fileName})!\n\n\`TG_APK_FILE_ID=${mediaMsg.document.file_id}\``,
+        parse_mode: "Markdown",
+      });
+      return true;
+    }
+    await callTelegramApi("sendMessage", {
+      chat_id: chatId,
+      text: "⚠️ Please send an .apk Document file for /setapk (or send /cancel).",
+    });
+    return true;
+  }
+
+  return false;
 }
 
 export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void> {
@@ -214,65 +300,102 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
     const chatId = msg.chat.id;
     const senderId = msg.from?.id;
     const text = (msg.text || "").trim();
+    const caption = (msg.caption || "").trim();
+    const cmd = (text || caption).split(/\s+/)[0].toLowerCase();
 
-    if (text === "/myid" || text === "/id") {
+    // Admin-only commands (strictly guarded — normal forwards never overwrite anything!)
+    if (cmd === "/setapk" || cmd === "/setaudio" || cmd === "/cancel" || cmd === "/botstatus" || cmd === "/admin") {
+      if (!isTelegramAdmin(senderId)) {
+        await callTelegramApi("sendMessage", {
+          chat_id: chatId,
+          text: "⛔ Unauthorized. Only the bot admin can use this command.",
+        });
+        return;
+      }
+
+      const adminId = senderId!;
+      if (cmd === "/cancel") {
+        pendingAdminUpload.delete(adminId);
+        await callTelegramApi("sendMessage", {
+          chat_id: chatId,
+          text: "✅ Pending upload mode cancelled. Existing Audio & APK remain unchanged.",
+        });
+        return;
+      }
+
+      if (cmd === "/botstatus" || cmd === "/admin") {
+        const media = await syncBotMediaFromDb();
+        await callTelegramApi("sendMessage", {
+          chat_id: chatId,
+          text: [
+            "🛠 *Zenko Bot Admin Panel*",
+            "",
+            `🎧 Audio: ${media.audioFileId ? `Set (${media.audioType})` : "Not set"}`,
+            `📦 APK: ${media.apkFileId ? `Set (${media.apkFileName})` : "Not set"}`,
+            "",
+            "*Admin Commands:*",
+            "• `/setaudio` — Update welcome Audio/Voice",
+            "• `/setapk` — Update official APK build",
+            "• `/cancel` — Cancel pending upload",
+          ].join("\n"),
+          parse_mode: "Markdown",
+        });
+        return;
+      }
+
+      const mode: "audio" | "apk" = cmd === "/setapk" ? "apk" : "audio";
+
+      // Support 1-step caption on forwarded/uploaded media OR reply to existing media
+      if (msg.audio || msg.voice || msg.document) {
+        await applyAdminMediaUpdate({ chatId, adminId, mode, mediaMsg: msg });
+        return;
+      }
+      if (msg.reply_to_message && (msg.reply_to_message.audio || msg.reply_to_message.voice || msg.reply_to_message.document)) {
+        await applyAdminMediaUpdate({
+          chatId,
+          adminId,
+          mode,
+          mediaMsg: msg.reply_to_message,
+        });
+        return;
+      }
+
+      // 2-step armed mode (expires in 5 minutes so accidental forwards later never overwrite)
+      pendingAdminUpload.set(adminId, {
+        mode,
+        expiresAt: Date.now() + 5 * 60_000,
+      });
       await callTelegramApi("sendMessage", {
         chat_id: chatId,
-        text: `🆔 Your Telegram User ID: \`${senderId ?? chatId}\`\n\nPaste in .env:\n\`TG_ADMIN_IDS=${senderId ?? chatId}\``,
+        text:
+          mode === "apk"
+            ? "📦 *APK Update Armed (5 min)*\nSend or forward the new `.apk` file now.\nSend `/cancel` anytime to abort."
+            : "🎧 *Audio Update Armed (5 min)*\nSend or forward the Audio / Voice file now.\nSend `/cancel` anytime to abort.",
         parse_mode: "Markdown",
       });
       return;
     }
 
-    // Built-in Admin File_ID ("path key") Extractor & Auto-Saver
+    // Handle media ONLY if admin explicitly armed /setapk or /setaudio (ignore accidental forwards!)
     if (msg.audio || msg.voice || msg.document) {
-      if (!isTelegramAdmin(senderId)) {
+      if (isTelegramAdmin(senderId)) {
+        const armedMode = getPendingAdminMode(senderId);
+        if (armedMode) {
+          await applyAdminMediaUpdate({
+            chatId,
+            adminId: senderId!,
+            mode: armedMode,
+            mediaMsg: msg,
+          });
+          return;
+        }
         await callTelegramApi("sendMessage", {
           chat_id: chatId,
-          text: `⛔ Only authorized admins can upload bot files.\nYour Telegram ID is: ${senderId ?? chatId}`,
-        });
-        return;
-      }
-
-      if (msg.audio) {
-        await saveBotMediaToDb(
-          { audioFileId: msg.audio.file_id, audioType: "audio" },
-          String(senderId)
-        );
-        await callTelegramApi("sendMessage", {
-          chat_id: chatId,
-          text: `✅ Audio saved & active immediately!\n\n\`TG_AUDIO_FILE_ID=${msg.audio.file_id}\`\n\`TG_AUDIO_TYPE=audio\``,
+          text: "ℹ️ File ignored so nothing gets overwritten by mistake.\nUse `/setapk` or `/setaudio` first when you want to update bot files.",
           parse_mode: "Markdown",
         });
-        return;
       }
-
-      if (msg.voice) {
-        await saveBotMediaToDb(
-          { audioFileId: msg.voice.file_id, audioType: "voice" },
-          String(senderId)
-        );
-        await callTelegramApi("sendMessage", {
-          chat_id: chatId,
-          text: `✅ Voice note saved & active immediately!\n\n\`TG_AUDIO_FILE_ID=${msg.voice.file_id}\`\n\`TG_AUDIO_TYPE=voice\``,
-          parse_mode: "Markdown",
-        });
-        return;
-      }
-
-      if (msg.document) {
-        const fileName = msg.document.file_name || "Zenko.apk";
-        await saveBotMediaToDb(
-          { apkFileId: msg.document.file_id, apkFileName: fileName },
-          String(senderId)
-        );
-        await callTelegramApi("sendMessage", {
-          chat_id: chatId,
-          text: `✅ APK/Document (${fileName}) saved & active immediately!\n\n\`TG_APK_FILE_ID=${msg.document.file_id}\``,
-          parse_mode: "Markdown",
-        });
-        return;
-      }
+      return;
     }
 
     if (text.startsWith("/start")) {

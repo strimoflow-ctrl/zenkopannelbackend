@@ -12,7 +12,12 @@ import {
   verifyPowSolution,
 } from "../src/middleware/security";
 import { extractDeviceTelemetry, extractIpSubnet } from "../src/utils/deviceFingerprint";
-import { buildApkCaption, buildStartInlineKeyboard } from "../src/bot/telegramBot";
+import {
+  buildApkCaption,
+  buildStartInlineKeyboard,
+  getPendingAdminMode,
+  handleTelegramUpdate,
+} from "../src/bot/telegramBot";
 import { calculateFixedCommission } from "../src/services/settlementService";
 import { computeGatewayHmac } from "../src/routes/gateway";
 import { env } from "../src/config/env";
@@ -312,6 +317,16 @@ test("4. Security headers, rate-limit headers, auth guard, and gateway HMAC chec
     );
     assert.equal(okTgHook.status, 200);
     assert.equal(okTgHook.text, "ok");
+
+    // Accidental forward without /setapk or /setaudio does NOT arm or overwrite
+    await handleTelegramUpdate({
+      message: {
+        from: { id: 999999 },
+        chat: { id: 999999 },
+        document: { file_id: "accidental_doc", file_name: "random.apk" },
+      },
+    });
+    assert.equal(getPendingAdminMode(999999), null);
   } finally {
     server.close();
   }
