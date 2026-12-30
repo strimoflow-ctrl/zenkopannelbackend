@@ -5,7 +5,6 @@ import compression from "compression";
 import mongoose from "mongoose";
 import dns from "node:dns";
 import { env } from "./config/env";
-import { isR2Configured } from "./services/r2Storage";
 import { getCacheStats } from "./utils/cache";
 import {
   blockBannedIps,
@@ -66,7 +65,6 @@ export function createApp(): express.Express {
       mongoConnected: mongoose.connection.readyState === 1,
       dbName: mongoose.connection.name || "zenko_db",
       fixedCommissionPercent: env.rates.fixedCommissionPercent,
-      r2Storage: isR2Configured(),
       cache: getCacheStats(),
       timestamp: new Date().toISOString(),
     });

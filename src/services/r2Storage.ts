@@ -127,8 +127,7 @@ export async function uploadBufferToR2(params: {
   });
 
   if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    throw new Error(`R2 upload failed (${res.status}): ${errText.slice(0, 120)}`);
+    throw new Error(`Storage upload failed (${res.status}).`);
   }
 }
 
@@ -137,7 +136,7 @@ export async function getObjectFromR2(key: string): Promise<{
   contentType: string;
 }> {
   if (!isR2Configured()) {
-    throw new Error("Cloudflare R2 storage is not configured.");
+    throw new Error("Storage is not configured.");
   }
   const signed = signR2Request({ method: "GET", key });
   const res = await fetch(signed.url, {
@@ -145,7 +144,7 @@ export async function getObjectFromR2(key: string): Promise<{
     headers: signed.headers,
   });
   if (!res.ok) {
-    throw new Error(`R2 fetch failed (${res.status})`);
+    throw new Error(`Storage fetch failed (${res.status}).`);
   }
   const arr = await res.arrayBuffer();
   return {

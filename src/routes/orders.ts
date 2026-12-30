@@ -216,12 +216,21 @@ ordersRouter.post(
     const objectKey = `${env.r2.keyPrefix}/${uid}/${order._id}_${fileToken}`;
 
     if (isR2Configured()) {
-      await uploadBufferToR2({
-        key: objectKey,
-        body: req.file.buffer,
-        contentType: req.file.mimetype,
-      });
-      order.screenshotKey = objectKey;
+      try {
+        await uploadBufferToR2({
+          key: objectKey,
+          body: req.file.buffer,
+          contentType: req.file.mimetype,
+        });
+        order.screenshotKey = objectKey;
+      } catch {
+        res.status(503).json({
+          success: false,
+          code: 503,
+          error: "Unable to upload payment screenshot right now. Please try again.",
+        });
+        return;
+      }
     } else {
       const localDir = path.resolve(process.cwd(), "uploads", "proofs");
       fs.mkdirSync(localDir, { recursive: true });
