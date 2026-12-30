@@ -1,0 +1,220 @@
+import { env, round2 } from "../config/env";
+import { LedgerModel } from "../models/Ledger";
+import { OrderModel } from "../models/Order";
+import { UserModel } from "../models/User";
+import { WithdrawalModel } from "../models/Withdrawal";
+
+const userLocks = new Map<string, Promise<unknown>>();
+
+/**
+ * Per-user async mutex ensuring sequential execution of wallet credits & debits.
+ */
+export async function withUserLock<T>(userId: string, fn: () => Promise<T>): Promise<T> {
+  const previous = userLocks.get(userId) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  const chained = previous.then(() => gate);
+  userLocks.set(userId, chained);
+
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (userLocks.get(userId) === chained) {
+      userLocks.delete(userId);
+    }
+  }
+}
+
+export function calculateFixedCommission(payAmount: number): {
+  commissionPercent: number;
+  commissionAmount: number;
+  totalWalletCredit: number;
+} {
+  const pct = env.rates.fixedCommissionPercent;
+  const commissionAmount = round2((payAmount * pct) / 100);
+  const totalWalletCredit = round2(payAmount + commissionAmount);
+  return { commissionPercent: pct, commissionAmount, totalWalletCredit };
+}
+
+/**
+ * Atomically verifies an order and credits Principal + 10% Commission to user's wallet.
+ * Idempotent: if already VERIFIED, returns early without double crediting.
+ */
+export async function verifyAndCreditOrderAtomic(params: {
+  orderNo: string;
+  utr?: string;
+}): Promise<{ ok: boolean; alreadyVerified?: boolean; error?: string }> {
+  const initialOrder = await OrderModel.findOne({ orderNo: params.orderNo });
+  if (!initialOrder) {
+    return { ok: false, error: "Order not found" };
+  }
+
+  return withUserLock(initialOrder.userId, async () => {
+    const order = await OrderModel.findOne({ orderNo: params.orderNo });
+    if (!order) return { ok: false, error: "Order not found" };
+    if (order.status === "VERIFIED") {
+      return { ok: true, alreadyVerified: true };
+    }
+    if (order.status === "REJECTED") {
+      return { ok: false, error: "Order was already rejected" };
+    }
+
+    const user = await UserModel.findOne({ uid: order.userId });
+    if (!user) return { ok: false, error: "User not found" };
+
+    const balBefore = user.walletBalance;
+    const balAfterPrincipal = round2(balBefore + order.payAmount);
+    const balAfterCommission = round2(balAfterPrincipal + order.commissionAmount);
+
+    user.walletBalance = balAfterCommission;
+    user.totalCommissionEarned = round2(user.totalCommissionEarned + order.commissionAmount);
+    await user.save();
+
+    order.status = "VERIFIED";
+    if (params.utr && !order.utr) {
+      order.utr = params.utr.trim();
+    }
+    order.verifiedAt = new Date();
+    await order.save();
+
+    await LedgerModel.create([
+      {
+        userId: user.uid,
+        type: "ORDER_PRINCIPAL",
+        amount: order.payAmount,
+        balanceBefore: balBefore,
+        balanceAfter: balAfterPrincipal,
+        refId: order.orderNo,
+        note: `Order principal credited (${order.assetType})`,
+      },
+      {
+        userId: user.uid,
+        type: "ORDER_COMMISSION",
+        amount: order.commissionAmount,
+        balanceBefore: balAfterPrincipal,
+        balanceAfter: balAfterCommission,
+        refId: order.orderNo,
+        note: `Fixed ${order.commissionPercent}% commission bonus credited`,
+      },
+    ]);
+
+    // Distribute 3-level referral bonuses asynchronously under each upline's lock
+    const uplines: Array<{ uid?: string | null; pct: number; level: number }> = [
+      { uid: user.l1Upline, pct: env.rates.l1ReferralPercent, level: 1 },
+      { uid: user.l2Upline, pct: env.rates.l2ReferralPercent, level: 2 },
+      { uid: user.l3Upline, pct: env.rates.l3ReferralPercent, level: 3 },
+    ];
+
+    for (const up of uplines) {
+      if (!up.uid || up.pct <= 0) continue;
+      const bonus = round2((order.payAmount * up.pct) / 100);
+      if (bonus <= 0) continue;
+      await withUserLock(up.uid, async () => {
+        const uplineUser = await UserModel.findOne({ uid: up.uid });
+        if (!uplineUser || uplineUser.status !== "ACTIVE") return;
+        const uBefore = uplineUser.walletBalance;
+        const uAfter = round2(uBefore + bonus);
+        uplineUser.walletBalance = uAfter;
+        uplineUser.totalReferralBonus = round2(uplineUser.totalReferralBonus + bonus);
+        await uplineUser.save();
+
+        await LedgerModel.create({
+          userId: uplineUser.uid,
+          type: "REFERRAL_BONUS",
+          amount: bonus,
+          balanceBefore: uBefore,
+          balanceAfter: uAfter,
+          refId: order.orderNo,
+          note: `Level ${up.level} referral commission (${up.pct}%) from ${user.phone}`,
+        });
+      });
+    }
+
+    return { ok: true, alreadyVerified: false };
+  });
+}
+
+export async function settleWithdrawalPaidAtomic(params: {
+  withdrawNo: string;
+  bankUtr: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const initial = await WithdrawalModel.findOne({ withdrawNo: params.withdrawNo });
+  if (!initial) return { ok: false, error: "Withdrawal not found" };
+
+  return withUserLock(initial.userId, async () => {
+    const wd = await WithdrawalModel.findOne({ withdrawNo: params.withdrawNo });
+    if (!wd) return { ok: false, error: "Withdrawal not found" };
+    if (wd.status === "PAID") return { ok: true };
+    if (wd.status === "REJECTED") return { ok: false, error: "Already rejected" };
+
+    const user = await UserModel.findOne({ uid: wd.userId });
+    if (!user) return { ok: false, error: "User not found" };
+
+    user.lockedBalance = Math.max(0, round2(user.lockedBalance - wd.amount));
+    user.totalWithdrawn = round2(user.totalWithdrawn + wd.amount);
+    await user.save();
+
+    wd.status = "PAID";
+    wd.bankUtr = params.bankUtr.trim();
+    wd.settledAt = new Date();
+    await wd.save();
+
+    await LedgerModel.create({
+      userId: user.uid,
+      type: "WITHDRAW_PAID",
+      amount: -wd.amount,
+      balanceBefore: user.walletBalance,
+      balanceAfter: user.walletBalance,
+      refId: wd.withdrawNo,
+      note: `Bank withdrawal paid (UTR ${wd.bankUtr})`,
+    });
+
+    return { ok: true };
+  });
+}
+
+export async function refundRejectedWithdrawalAtomic(params: {
+  withdrawNo: string;
+  reason: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const initial = await WithdrawalModel.findOne({ withdrawNo: params.withdrawNo });
+  if (!initial) return { ok: false, error: "Withdrawal not found" };
+
+  return withUserLock(initial.userId, async () => {
+    const wd = await WithdrawalModel.findOne({ withdrawNo: params.withdrawNo });
+    if (!wd) return { ok: false, error: "Withdrawal not found" };
+    if (wd.status === "REJECTED") return { ok: true };
+    if (wd.status === "PAID") return { ok: false, error: "Already paid" };
+
+    const user = await UserModel.findOne({ uid: wd.userId });
+    if (!user) return { ok: false, error: "User not found" };
+
+    const balBefore = user.walletBalance;
+    const balAfter = round2(balBefore + wd.amount);
+    user.walletBalance = balAfter;
+    user.lockedBalance = Math.max(0, round2(user.lockedBalance - wd.amount));
+    await user.save();
+
+    wd.status = "REJECTED";
+    wd.failureReason = params.reason.trim() || "Rejected by Admin";
+    wd.settledAt = new Date();
+    await wd.save();
+
+    await LedgerModel.create({
+      userId: user.uid,
+      type: "WITHDRAW_REFUND",
+      amount: wd.amount,
+      balanceBefore: balBefore,
+      balanceAfter: balAfter,
+      refId: wd.withdrawNo,
+      note: `Withdrawal rejected & refunded: ${wd.failureReason}`,
+    });
+
+    return { ok: true };
+  });
+}

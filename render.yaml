@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: zenko-backend
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGODB_URI
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: GATEWAY_WEBHOOK_SECRET
+        generateValue: true
+      - key: FIXED_COMMISSION_PERCENT
+        value: "10"
+      - key: MAX_ACCOUNTS_PER_DEVICE
+        value: "1"
+      - key: MAX_SIGNUPS_PER_IP_24H
+        value: "2"
+      - key: ENFORCE_STRICT_DEVICE_BINDING
+        value: "true"

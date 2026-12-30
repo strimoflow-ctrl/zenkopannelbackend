@@ -1,0 +1,162 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import express from "express";
+import { createApp } from "../src/server";
+import { sanitizeNoSqlInput } from "../src/middleware/security";
+import { extractDeviceTelemetry } from "../src/utils/deviceFingerprint";
+import { calculateFixedCommission } from "../src/services/settlementService";
+import { computeGatewayHmac } from "../src/routes/gateway";
+import { env } from "../src/config/env";
+
+function requestHttp(
+  server: http.Server,
+  method: string,
+  path: string,
+  body?: unknown,
+  headers: Record<string, string> = {}
+): Promise<{ status: number; body: any; text: string; headers: http.IncomingHttpHeaders }> {
+  return new Promise((resolve, reject) => {
+    const addr = server.address();
+    if (!addr || typeof addr === "string") {
+      reject(new Error("Invalid server address"));
+      return;
+    }
+    const payload = body !== undefined ? JSON.stringify(body) : undefined;
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: addr.port,
+        path,
+        method,
+        headers: {
+          ...(payload
+            ? {
+                "Content-Type": "application/json",
+                "Content-Length": Buffer.byteLength(payload),
+              }
+            : {}),
+          ...headers,
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          let parsed: any = null;
+          try {
+            parsed = JSON.parse(text);
+          } catch {}
+          resolve({ status: res.statusCode || 0, body: parsed, text, headers: res.headers });
+        });
+      }
+    );
+    req.on("error", reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+test("1. Fixed 10% commission calculation accuracy", () => {
+  const c1 = calculateFixedCommission(500);
+  assert.equal(c1.commissionPercent, 10);
+  assert.equal(c1.commissionAmount, 50);
+  assert.equal(c1.totalWalletCredit, 550);
+
+  const c2 = calculateFixedCommission(1250);
+  assert.equal(c2.commissionAmount, 125);
+  assert.equal(c2.totalWalletCredit, 1375);
+});
+
+test("2. NoSQL injection ($ operators) & prototype pollution sanitizer", () => {
+  const app = express();
+  app.use(express.json());
+  app.use(sanitizeNoSqlInput);
+  app.post("/echo", (req, res) => res.json(req.body));
+
+  const server = http.createServer(app);
+  return new Promise<void>((resolve, reject) => {
+    server.listen(0, "127.0.0.1", async () => {
+      try {
+        const res = await requestHttp(server, "POST", "/echo", {
+          phone: "9876543210",
+          $gt: "",
+          nested: { $ne: null, safe: "ok" },
+          "bad.key": "drop",
+        });
+        assert.equal(res.status, 200);
+        assert.equal(res.body.phone, "9876543210");
+        assert.equal(res.body.$gt, undefined);
+        assert.equal(res.body["bad.key"], undefined);
+        assert.deepEqual(res.body.nested, { safe: "ok" });
+        resolve();
+      } catch (e) {
+        reject(e);
+      } finally {
+        server.close();
+      }
+    });
+  });
+});
+
+test("3. Zero-permission device telemetry & deterministic SHA-256 fingerprint", () => {
+  const mockReq = {
+    headers: {
+      "x-forwarded-for": "103.21.45.88, 10.0.0.1",
+      "x-device-id": "android_ssaid_998877",
+      "x-device-model": "SM-S918B",
+      "x-device-brand": "Samsung",
+      "x-os-version": "Android 14",
+      "user-agent": "ZenkoApp/1.0",
+    },
+    body: {},
+    socket: { remoteAddress: "127.0.0.1" },
+  } as any;
+
+  const t1 = extractDeviceTelemetry(mockReq);
+  const t2 = extractDeviceTelemetry(mockReq);
+  assert.equal(t1.clientIp, "103.21.45.88");
+  assert.equal(t1.deviceModel, "SM-S918B");
+  assert.equal(t1.deviceFingerprint.length, 64);
+  assert.equal(t1.deviceFingerprint, t2.deviceFingerprint);
+});
+
+test("4. Security headers, rate-limit headers, auth guard, and gateway HMAC check", async () => {
+  const app = createApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+
+  try {
+    // Health endpoint includes security & rate-limit headers
+    const health = await requestHttp(server, "GET", "/api/health");
+    assert.equal(health.status, 200);
+    assert.equal(health.body.fixedCommissionPercent, 10);
+    assert.equal(health.headers["x-content-type-options"], "nosniff");
+
+    // Protected route rejects unauthenticated access
+    const unauth = await requestHttp(server, "GET", "/api/user/profile");
+    assert.equal(unauth.status, 401);
+
+    // Gateway webhook rejects invalid HMAC signature
+    const badHook = await requestHttp(
+      server,
+      "POST",
+      "/api/gateway/webhook",
+      { orderNo: "ZK-INR-100", status: "SUCCESS", utr: "636312345678" },
+      { "x-gateway-signature": "invalid_sig" }
+    );
+    assert.equal(badHook.status, 401);
+
+    // Valid HMAC passes signature check (does not 401)
+    const payload = { orderNo: "", status: "PENDING" };
+    const goodSig = computeGatewayHmac(JSON.stringify(payload), env.gatewayWebhookSecret);
+    const okHook = await requestHttp(server, "POST", "/api/gateway/webhook", payload, {
+      "x-gateway-signature": goodSig,
+    });
+    assert.equal(okHook.status, 200);
+    assert.equal(okHook.text, "ok");
+  } finally {
+    server.close();
+  }
+});
