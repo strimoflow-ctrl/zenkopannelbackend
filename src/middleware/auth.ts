@@ -2,7 +2,6 @@ import type { NextFunction, Request, Response } from "express";
 import jwt from "jsonwebtoken";
 import { env } from "../config/env";
 import { UserModel, type IUser } from "../models/User";
-import { extractDeviceTelemetry } from "../utils/deviceFingerprint";
 
 export interface AuthenticatedRequest extends Request {
   user?: IUser;
@@ -13,12 +12,10 @@ export function sanitizeUser(u: IUser) {
     uid: u.uid,
     name: u.name,
     phone: u.phone,
-    refCode: u.refCode,
     walletBalance: u.walletBalance,
     lockedBalance: u.lockedBalance,
     totalCommissionEarned: u.totalCommissionEarned,
     totalWithdrawn: u.totalWithdrawn,
-    totalReferralBonus: u.totalReferralBonus,
     hasTransactionPin: Boolean(u.pinHash),
     status: u.status,
     deviceModel: u.deviceModel,
@@ -57,22 +54,6 @@ export async function requireUserAuth(
         success: false,
         code: 403,
         error: `Account is ${user.status}. Contact support.`,
-      });
-      return;
-    }
-
-    // Strict device-binding check if enabled and client passes x-device-id
-    const telemetry = extractDeviceTelemetry(req);
-    if (
-      env.security.enforceStrictDeviceBinding &&
-      telemetry.deviceId &&
-      user.deviceId &&
-      telemetry.deviceId !== user.deviceId
-    ) {
-      res.status(403).json({
-        success: false,
-        code: 403,
-        error: "Device mismatch detected. Please sign in again from your registered device.",
       });
       return;
     }

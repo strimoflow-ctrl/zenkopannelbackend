@@ -4,8 +4,9 @@ import crypto from "node:crypto";
 import jwt from "jsonwebtoken";
 import { env } from "../config/env";
 import { UserModel } from "../models/User";
+import { BannedIpModel } from "../models/BannedIp";
 import { SecurityLogModel } from "../models/Ledger";
-import { authRateLimiter } from "../middleware/security";
+import { authRateLimiter, markIpBannedInCache } from "../middleware/security";
 import {
   AuthenticatedRequest,
   requireUserAuth,
@@ -15,22 +16,16 @@ import { extractDeviceTelemetry } from "../utils/deviceFingerprint";
 
 export const authRouter = Router();
 
-function generateRefCode(): string {
-  return `ZK${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
-}
-
 /**
- * POST /api/auth/signup (NO OTP)
- * Required: name, phone, password, confirmPassword
- * Collected silently (zero Android permissions): IP, deviceId, deviceModel, osVersion, fingerprint
- * Enforces anti-fake & anti-duplicate rules: 1 account per phone, device limit, IP 24h velocity limit
+ * POST /api/auth/signup (NO OTP, No Referral System)
+ * Users can create multiple accounts normally, while automated script/burst spam
+ * from the same IP within a short window triggers automatic IP ban!
  */
 authRouter.post("/signup", authRateLimiter, async (req, res) => {
   const name = String(req.body?.name || "").trim();
   const phone = String(req.body?.phone || "").trim();
   const password = String(req.body?.password || "");
   const confirmPassword = String(req.body?.confirmPassword || "");
-  const inviteCode = String(req.body?.inviteCode || "").trim().toUpperCase();
 
   const telemetry = extractDeviceTelemetry(req);
 
@@ -73,69 +68,60 @@ authRouter.post("/signup", authRateLimiter, async (req, res) => {
     return;
   }
 
-  // Anti-duplicate device guard
-  if (telemetry.deviceId) {
-    const deviceCount = await UserModel.countDocuments({
-      $or: [
-        { deviceId: telemetry.deviceId },
-        { deviceFingerprint: telemetry.deviceFingerprint },
-      ],
-    });
+  // Smart Script / Spam Detection by IP & Time Window -> Auto-Ban IP if abusive!
+  const burstSince = new Date(
+    Date.now() - env.security.spamBurstWindowMinutes * 60 * 1000
+  );
+  const burstCount = await UserModel.countDocuments({
+    signupIp: telemetry.clientIp,
+    createdAt: { $gte: burstSince },
+  });
 
-    if (deviceCount >= env.security.maxAccountsPerDevice) {
-      await SecurityLogModel.create({
-        phone,
-        event: "SIGNUP_BLOCKED_DUPLICATE_DEVICE",
-        ip: telemetry.clientIp,
-        deviceId: telemetry.deviceId,
-        deviceModel: telemetry.deviceModel,
-        deviceFingerprint: telemetry.deviceFingerprint,
-        detail: `Blocked duplicate signup attempt on device (${deviceCount} existing)`,
-      });
-      res.status(409).json({
-        success: false,
-        code: 409,
-        error: "Only one account is allowed per device. Please sign in to your existing account.",
-      });
-      return;
-    }
-  }
-
-  // Anti-bot / anti-farm IP velocity guard (24h window)
   const since24h = new Date(Date.now() - 24 * 3600 * 1000);
-  const ipSignups24h = await UserModel.countDocuments({
+  const count24h = await UserModel.countDocuments({
     signupIp: telemetry.clientIp,
     createdAt: { $gte: since24h },
   });
-  if (ipSignups24h >= env.security.maxSignupsPerIp24h) {
+
+  if (
+    burstCount >= env.security.maxSignupsPerIpBurst ||
+    count24h >= env.security.maxSignupsPerIp24h
+  ) {
+    const expiresAt = new Date(Date.now() + env.security.ipBanHours * 3600 * 1000);
+    const reason =
+      burstCount >= env.security.maxSignupsPerIpBurst
+        ? `Script/burst signup spam (${burstCount} accounts in ${env.security.spamBurstWindowMinutes}m)`
+        : `Daily IP signup spam (${count24h} accounts in 24h)`;
+
+    await BannedIpModel.findOneAndUpdate(
+      { ip: telemetry.clientIp },
+      {
+        ip: telemetry.clientIp,
+        reason,
+        signupBurstCount: Math.max(burstCount, count24h),
+        bannedAt: new Date(),
+        expiresAt,
+      },
+      { upsert: true, new: true }
+    );
+    markIpBannedInCache(telemetry.clientIp, reason, expiresAt.getTime());
+
     await SecurityLogModel.create({
       phone,
-      event: "SIGNUP_BLOCKED_IP_LIMIT",
+      event: "IP_AUTO_BANNED_SPAM_SIGNUP",
       ip: telemetry.clientIp,
       deviceId: telemetry.deviceId,
       deviceModel: telemetry.deviceModel,
       deviceFingerprint: telemetry.deviceFingerprint,
-      detail: `IP 24h signup threshold exceeded (${ipSignups24h})`,
+      detail: reason,
     });
-    res.status(429).json({
+
+    res.status(403).json({
       success: false,
-      code: 429,
-      error: "Too many accounts created from this network today.",
+      code: 403,
+      error: "Suspicious automated signup activity detected. Your IP has been blocked.",
     });
     return;
-  }
-
-  // Resolve 3-level referral uplines if inviteCode provided
-  let l1Upline: string | null = null;
-  let l2Upline: string | null = null;
-  let l3Upline: string | null = null;
-  if (inviteCode) {
-    const refUser = await UserModel.findOne({ refCode: inviteCode });
-    if (refUser) {
-      l1Upline = refUser.uid;
-      l2Upline = refUser.l1Upline ?? null;
-      l3Upline = refUser.l2Upline ?? null;
-    }
   }
 
   const uid = `usr_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
@@ -146,11 +132,7 @@ authRouter.post("/signup", authRateLimiter, async (req, res) => {
     name,
     phone,
     passwordHash,
-    refCode: generateRefCode(),
-    referredBy: l1Upline,
-    l1Upline,
-    l2Upline,
-    l3Upline,
+    refCode: `ZK${crypto.randomBytes(3).toString("hex").toUpperCase()}`,
     signupIp: telemetry.clientIp,
     lastLoginIp: telemetry.clientIp,
     deviceId: telemetry.deviceId,
@@ -179,7 +161,7 @@ authRouter.post("/signup", authRateLimiter, async (req, res) => {
     deviceId: telemetry.deviceId,
     deviceModel: user.deviceModel,
     deviceFingerprint: telemetry.deviceFingerprint,
-    detail: "Account created without OTP",
+    detail: "User registered cleanly",
   });
 
   const token = jwt.sign({ uid: user.uid, role: "USER" }, env.jwtSecret, {
@@ -194,8 +176,7 @@ authRouter.post("/signup", authRateLimiter, async (req, res) => {
 });
 
 /**
- * POST /api/auth/login (NO OTP)
- * Phone Number + Password + brute-force 5-attempt lockout + IP/Device audit trail
+ * POST /api/auth/login (NO OTP, Allows Reinstall/New Device Smoothly)
  */
 authRouter.post("/login", authRateLimiter, async (req, res) => {
   const phone = String(req.body?.phone || "").trim();
@@ -265,33 +246,18 @@ authRouter.post("/login", authRateLimiter, async (req, res) => {
     return;
   }
 
-  // Flag suspicious device switch if another device attempts login
-  if (
-    telemetry.deviceId &&
-    user.deviceId &&
-    telemetry.deviceId !== user.deviceId
-  ) {
-    if (!user.riskFlags.includes("DEVICE_SWITCH")) {
-      user.riskFlags.push("DEVICE_SWITCH");
-    }
-    if (env.security.enforceStrictDeviceBinding) {
-      await SecurityLogModel.create({
-        userId: user.uid,
-        phone: user.phone,
-        event: "LOGIN_BLOCKED_NEW_DEVICE",
-        ip: telemetry.clientIp,
-        deviceId: telemetry.deviceId,
-        deviceModel: telemetry.deviceModel,
-        deviceFingerprint: telemetry.deviceFingerprint,
-        detail: `Login attempted from unregistered device (expected ${user.deviceId})`,
-      });
-      res.status(403).json({
-        success: false,
-        code: 403,
-        error: "Unrecognized device. Strict device binding is enabled for your security.",
-      });
-      return;
-    }
+  // Smooth device update on reinstall or device switch (log silently, never block valid user!)
+  if (telemetry.deviceId && user.deviceId && telemetry.deviceId !== user.deviceId) {
+    await SecurityLogModel.create({
+      userId: user.uid,
+      phone: user.phone,
+      event: "DEVICE_UPDATED_ON_LOGIN",
+      ip: telemetry.clientIp,
+      deviceId: telemetry.deviceId,
+      deviceModel: telemetry.deviceModel,
+      deviceFingerprint: telemetry.deviceFingerprint,
+      detail: `Device updated from ${user.deviceId} to ${telemetry.deviceId}`,
+    });
   }
 
   user.failedLoginAttempts = 0;
@@ -300,7 +266,7 @@ authRouter.post("/login", authRateLimiter, async (req, res) => {
   if (!user.ipHistory.includes(telemetry.clientIp)) {
     user.ipHistory = [telemetry.clientIp, ...user.ipHistory].slice(0, 20);
   }
-  if (!user.deviceId && telemetry.deviceId) {
+  if (telemetry.deviceId) {
     user.deviceId = telemetry.deviceId;
     user.deviceFingerprint = telemetry.deviceFingerprint;
     user.deviceModel = `${telemetry.deviceManufacturer} ${telemetry.deviceModel}`.trim();

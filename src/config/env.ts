@@ -23,16 +23,14 @@ export const env = {
     (process.env.NODE_ENV === "production" ? "" : "zenko-dev-webhook-secret"),
 
   security: {
-    maxAccountsPerDevice: Math.max(1, Number(process.env.MAX_ACCOUNTS_PER_DEVICE || 1)),
-    maxSignupsPerIp24h: Math.max(1, Number(process.env.MAX_SIGNUPS_PER_IP_24H || 2)),
-    enforceStrictDeviceBinding: process.env.ENFORCE_STRICT_DEVICE_BINDING !== "false",
+    spamBurstWindowMinutes: Math.max(1, Number(process.env.SPAM_BURST_WINDOW_MINUTES || 10)),
+    maxSignupsPerIpBurst: Math.max(2, Number(process.env.MAX_SIGNUPS_PER_IP_BURST || 4)),
+    maxSignupsPerIp24h: Math.max(3, Number(process.env.MAX_SIGNUPS_PER_IP_24H || 10)),
+    ipBanHours: Math.max(1, Number(process.env.IP_BAN_HOURS || 24)),
   },
 
   rates: {
     fixedCommissionPercent: Number(process.env.FIXED_COMMISSION_PERCENT ?? 10),
-    l1ReferralPercent: Number(process.env.L1_REFERRAL_PERCENT ?? 2),
-    l2ReferralPercent: Number(process.env.L2_REFERRAL_PERCENT ?? 1),
-    l3ReferralPercent: Number(process.env.L3_REFERRAL_PERCENT ?? 0.5),
   },
 
   gateway: {

@@ -103,38 +103,6 @@ export async function verifyAndCreditOrderAtomic(params: {
       },
     ]);
 
-    // Distribute 3-level referral bonuses asynchronously under each upline's lock
-    const uplines: Array<{ uid?: string | null; pct: number; level: number }> = [
-      { uid: user.l1Upline, pct: env.rates.l1ReferralPercent, level: 1 },
-      { uid: user.l2Upline, pct: env.rates.l2ReferralPercent, level: 2 },
-      { uid: user.l3Upline, pct: env.rates.l3ReferralPercent, level: 3 },
-    ];
-
-    for (const up of uplines) {
-      if (!up.uid || up.pct <= 0) continue;
-      const bonus = round2((order.payAmount * up.pct) / 100);
-      if (bonus <= 0) continue;
-      await withUserLock(up.uid, async () => {
-        const uplineUser = await UserModel.findOne({ uid: up.uid });
-        if (!uplineUser || uplineUser.status !== "ACTIVE") return;
-        const uBefore = uplineUser.walletBalance;
-        const uAfter = round2(uBefore + bonus);
-        uplineUser.walletBalance = uAfter;
-        uplineUser.totalReferralBonus = round2(uplineUser.totalReferralBonus + bonus);
-        await uplineUser.save();
-
-        await LedgerModel.create({
-          userId: uplineUser.uid,
-          type: "REFERRAL_BONUS",
-          amount: bonus,
-          balanceBefore: uBefore,
-          balanceAfter: uAfter,
-          refId: order.orderNo,
-          note: `Level ${up.level} referral commission (${up.pct}%) from ${user.phone}`,
-        });
-      });
-    }
-
     return { ok: true, alreadyVerified: false };
   });
 }

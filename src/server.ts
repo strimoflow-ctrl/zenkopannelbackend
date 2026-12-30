@@ -7,6 +7,7 @@ import dns from "node:dns";
 import path from "node:path";
 import { env } from "./config/env";
 import {
+  blockBannedIps,
   globalDdosLimiter,
   sanitizeNoSqlInput,
 } from "./middleware/security";
@@ -17,6 +18,7 @@ import { ordersRouter } from "./routes/orders";
 import { withdrawalsRouter } from "./routes/withdrawals";
 import { gatewayRouter } from "./routes/gateway";
 import { UserModel } from "./models/User";
+import { BannedIpModel } from "./models/BannedIp";
 import { BankAccountModel } from "./models/BankAccount";
 import { OrderModel } from "./models/Order";
 import { WithdrawalModel } from "./models/Withdrawal";
@@ -51,7 +53,7 @@ export function createApp(): express.Express {
   app.use(sanitizeNoSqlInput);
 
   app.use("/uploads", express.static(path.resolve(process.cwd(), "uploads")));
-  app.use("/api", globalDdosLimiter);
+  app.use("/api", blockBannedIps, globalDdosLimiter);
 
   app.get("/api/health", (_req, res) => {
     res.json({
@@ -113,6 +115,7 @@ export async function connectAndSyncDatabase(): Promise<void> {
 
   await Promise.all([
     UserModel.syncIndexes(),
+    BannedIpModel.syncIndexes(),
     BankAccountModel.syncIndexes(),
     OrderModel.syncIndexes(),
     WithdrawalModel.syncIndexes(),

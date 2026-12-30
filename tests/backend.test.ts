@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import express from "express";
 import { createApp } from "../src/server";
-import { sanitizeNoSqlInput } from "../src/middleware/security";
+import { markIpBannedInCache, sanitizeNoSqlInput } from "../src/middleware/security";
 import { extractDeviceTelemetry } from "../src/utils/deviceFingerprint";
 import { calculateFixedCommission } from "../src/services/settlementService";
 import { computeGatewayHmac } from "../src/routes/gateway";
@@ -156,6 +156,13 @@ test("4. Security headers, rate-limit headers, auth guard, and gateway HMAC chec
     });
     assert.equal(okHook.status, 200);
     assert.equal(okHook.text, "ok");
+
+    // Banned IP is immediately blocked with 403 across app APIs
+    markIpBannedInCache("203.0.113.99", "Test spam ban", Date.now() + 60000);
+    const bannedRes = await requestHttp(server, "GET", "/api/user/profile", undefined, {
+      "x-forwarded-for": "203.0.113.99",
+    });
+    assert.equal(bannedRes.status, 403);
   } finally {
     server.close();
   }
