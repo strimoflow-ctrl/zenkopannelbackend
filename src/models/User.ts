@@ -20,6 +20,7 @@ export interface IUser extends Document {
   failedLoginAttempts: number;
   lockUntil?: Date | null;
   signupIp: string;
+  signupSubnet?: string;
   lastLoginIp: string;
   deviceId: string;
   deviceFingerprint: string;
@@ -65,6 +66,7 @@ const userSchema = new Schema<IUser>(
     failedLoginAttempts: { type: Number, default: 0 },
     lockUntil: { type: Date, default: null },
     signupIp: { type: String, required: true, index: true },
+    signupSubnet: { type: String, default: "", index: true },
     lastLoginIp: { type: String, required: true },
     deviceId: { type: String, default: "", index: true },
     deviceFingerprint: { type: String, required: true, index: true },

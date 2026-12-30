@@ -4,9 +4,16 @@ import crypto from "node:crypto";
 import jwt from "jsonwebtoken";
 import { env } from "../config/env";
 import { UserModel } from "../models/User";
-import { BannedIpModel } from "../models/BannedIp";
 import { SecurityLogModel } from "../models/Ledger";
-import { authRateLimiter, markIpBannedInCache } from "../middleware/security";
+import {
+  authRateLimiter,
+  banIpOrSubnet,
+  isGlobalSignupSurgeActive,
+  issuePowChallenge,
+  recordGlobalSignupAttempt,
+  requireSignedAppClient,
+  verifyPowSolution,
+} from "../middleware/security";
 import {
   AuthenticatedRequest,
   requireUserAuth,
@@ -16,18 +23,36 @@ import { extractDeviceTelemetry } from "../utils/deviceFingerprint";
 
 export const authRouter = Router();
 
+authRouter.get("/challenge", authRateLimiter, (req, res) => {
+  const telemetry = extractDeviceTelemetry(req);
+  const { challenge, difficulty } = issuePowChallenge(
+    telemetry.clientIp,
+    telemetry.ipSubnet
+  );
+  res.json({
+    success: true,
+    code: 200,
+    data: { challenge, difficulty },
+  });
+});
+
 /**
  * POST /api/auth/signup (NO OTP, No Referral System)
- * Users can create multiple accounts normally, while automated script/burst spam
- * from the same IP within a short window triggers automatic IP ban!
+ * Multi-layer anti-spam protection against single-IP bursts AND multi-IP / rotating-proxy botnets:
+ *  1) Signed App Integrity + anti-replay nonce check
+ *  2) Single-IP burst & 24h auto-ban
+ *  3) /24 IPv4 or /64 IPv6 subnet burst auto-ban (catches datacenter/proxy pools)
+ *  4) DeviceId / Hardware Fingerprint cluster burst auto-ban (catches rotating IPs on 1 device/bot)
+ *  5) Sequential phone / cloned-bot pattern & Global Surge PoW shield
  */
-authRouter.post("/signup", authRateLimiter, async (req, res) => {
+authRouter.post("/signup", authRateLimiter, requireSignedAppClient, async (req, res) => {
   const name = String(req.body?.name || "").trim();
   const phone = String(req.body?.phone || "").trim();
   const password = String(req.body?.password || "");
   const confirmPassword = String(req.body?.confirmPassword || "");
 
   const telemetry = extractDeviceTelemetry(req);
+  recordGlobalSignupAttempt();
 
   if (name.length < 2 || name.length > 80) {
     res.status(400).json({ success: false, code: 400, error: "Valid full name is required." });
@@ -68,43 +93,81 @@ authRouter.post("/signup", authRateLimiter, async (req, res) => {
     return;
   }
 
-  // Smart Script / Spam Detection by IP & Time Window -> Auto-Ban IP if abusive!
+  // Multi-IP Anti-Spam & Distributed Bot Protection
   const burstSince = new Date(
     Date.now() - env.security.spamBurstWindowMinutes * 60 * 1000
   );
-  const burstCount = await UserModel.countDocuments({
-    signupIp: telemetry.clientIp,
-    createdAt: { $gte: burstSince },
-  });
-
   const since24h = new Date(Date.now() - 24 * 3600 * 1000);
-  const count24h = await UserModel.countDocuments({
-    signupIp: telemetry.clientIp,
-    createdAt: { $gte: since24h },
-  });
+  const phoneNum = Number(phone);
+  const neighborPhones = [
+    String(phoneNum - 2),
+    String(phoneNum - 1),
+    String(phoneNum + 1),
+    String(phoneNum + 2),
+  ];
 
-  if (
+  const [burstCount, count24h, subnetBurstCount, deviceBurstCount, sequentialCount, sameNameBurst] =
+    await Promise.all([
+      UserModel.countDocuments({
+        signupIp: telemetry.clientIp,
+        createdAt: { $gte: burstSince },
+      }),
+      UserModel.countDocuments({
+        signupIp: telemetry.clientIp,
+        createdAt: { $gte: since24h },
+      }),
+      UserModel.countDocuments({
+        signupSubnet: telemetry.ipSubnet,
+        createdAt: { $gte: burstSince },
+      }),
+      UserModel.countDocuments({
+        $or: [
+          { deviceId: telemetry.deviceId },
+          { deviceFingerprint: telemetry.deviceFingerprint },
+        ],
+        createdAt: { $gte: burstSince },
+      }),
+      UserModel.countDocuments({
+        phone: { $in: neighborPhones },
+        createdAt: { $gte: burstSince },
+      }),
+      UserModel.countDocuments({
+        name,
+        createdAt: { $gte: burstSince },
+      }),
+    ]);
+
+  const ipAbuse =
     burstCount >= env.security.maxSignupsPerIpBurst ||
-    count24h >= env.security.maxSignupsPerIp24h
-  ) {
-    const expiresAt = new Date(Date.now() + env.security.ipBanHours * 3600 * 1000);
-    const reason =
-      burstCount >= env.security.maxSignupsPerIpBurst
-        ? `Script/burst signup spam (${burstCount} accounts in ${env.security.spamBurstWindowMinutes}m)`
-        : `Daily IP signup spam (${count24h} accounts in 24h)`;
+    count24h >= env.security.maxSignupsPerIp24h;
+  const subnetAbuse = subnetBurstCount >= env.security.maxSignupsPerSubnetBurst;
+  const deviceAbuse = deviceBurstCount >= env.security.maxSignupsPerDeviceBurst;
+  const distributedBotPattern = sequentialCount >= 2 || sameNameBurst >= 5;
 
-    await BannedIpModel.findOneAndUpdate(
-      { ip: telemetry.clientIp },
-      {
-        ip: telemetry.clientIp,
+  if (ipAbuse || subnetAbuse || deviceAbuse || distributedBotPattern) {
+    let reason = `Script/burst signup spam (${burstCount} accounts in ${env.security.spamBurstWindowMinutes}m)`;
+    if (subnetAbuse) {
+      reason = `Rotating-proxy subnet spam (${subnetBurstCount} accounts from ${telemetry.ipSubnet})`;
+      await banIpOrSubnet({
+        target: telemetry.ipSubnet,
+        scope: "subnet",
         reason,
-        signupBurstCount: Math.max(burstCount, count24h),
-        bannedAt: new Date(),
-        expiresAt,
-      },
-      { upsert: true, new: true }
-    );
-    markIpBannedInCache(telemetry.clientIp, reason, expiresAt.getTime());
+        count: subnetBurstCount,
+      });
+    } else if (deviceAbuse) {
+      reason = `Rotating-IP device spam (${deviceBurstCount} accounts from same device in ${env.security.spamBurstWindowMinutes}m)`;
+    } else if (distributedBotPattern) {
+      reason = `Distributed botnet pattern (seq=${sequentialCount}, cloneName=${sameNameBurst})`;
+    } else if (count24h >= env.security.maxSignupsPerIp24h) {
+      reason = `Daily IP signup spam (${count24h} accounts in 24h)`;
+    }
+
+    await banIpOrSubnet({
+      target: telemetry.clientIp,
+      scope: "ip",
+      reason,
+      count: Math.max(burstCount, count24h, subnetBurstCount, deviceBurstCount),
+    });
 
     await SecurityLogModel.create({
       phone,
@@ -119,9 +182,35 @@ authRouter.post("/signup", authRateLimiter, async (req, res) => {
     res.status(403).json({
       success: false,
       code: 403,
-      error: "Suspicious automated signup activity detected. Your IP has been blocked.",
+      error: "Suspicious automated signup activity detected. Your IP/network has been blocked.",
     });
     return;
+  }
+
+  // Global Distributed Surge Shield (Rotating Residential IPs):
+  // Require verified Proof-of-Work challenge when global signup velocity spikes or multi-proxy chain triggers
+  if (isGlobalSignupSurgeActive() || (telemetry.hasProxyChain && burstCount >= 2)) {
+    const powToken = String(req.headers["x-zenko-pow-token"] || "").trim();
+    const powNonce = String(req.headers["x-zenko-pow-nonce"] || "").trim();
+    const powOk = verifyPowSolution({
+      challenge: powToken,
+      nonce: powNonce,
+      ip: telemetry.clientIp,
+      subnet: telemetry.ipSubnet,
+    });
+
+    if (!powOk) {
+      const issued = issuePowChallenge(telemetry.clientIp, telemetry.ipSubnet);
+      res.status(428).json({
+        success: false,
+        code: 428,
+        requirePow: true,
+        challenge: issued.challenge,
+        difficulty: issued.difficulty,
+        error: "High traffic verification required. Retrying automatically...",
+      });
+      return;
+    }
   }
 
   const uid = `usr_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
@@ -134,6 +223,7 @@ authRouter.post("/signup", authRateLimiter, async (req, res) => {
     passwordHash,
     refCode: `ZK${crypto.randomBytes(3).toString("hex").toUpperCase()}`,
     signupIp: telemetry.clientIp,
+    signupSubnet: telemetry.ipSubnet,
     lastLoginIp: telemetry.clientIp,
     deviceId: telemetry.deviceId,
     deviceFingerprint: telemetry.deviceFingerprint,
@@ -178,7 +268,7 @@ authRouter.post("/signup", authRateLimiter, async (req, res) => {
 /**
  * POST /api/auth/login (NO OTP, Allows Reinstall/New Device Smoothly)
  */
-authRouter.post("/login", authRateLimiter, async (req, res) => {
+authRouter.post("/login", authRateLimiter, requireSignedAppClient, async (req, res) => {
   const phone = String(req.body?.phone || "").trim();
   const password = String(req.body?.password || "");
   const telemetry = extractDeviceTelemetry(req);

@@ -2,9 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import express from "express";
+import crypto from "node:crypto";
 import { createApp } from "../src/server";
-import { markIpBannedInCache, sanitizeNoSqlInput } from "../src/middleware/security";
-import { extractDeviceTelemetry } from "../src/utils/deviceFingerprint";
+import {
+  computeClientRequestSignature,
+  issuePowChallenge,
+  markIpBannedInCache,
+  sanitizeNoSqlInput,
+  verifyPowSolution,
+} from "../src/middleware/security";
+import { extractDeviceTelemetry, extractIpSubnet } from "../src/utils/deviceFingerprint";
 import { calculateFixedCommission } from "../src/services/settlementService";
 import { computeGatewayHmac } from "../src/routes/gateway";
 import { env } from "../src/config/env";
@@ -163,6 +170,112 @@ test("4. Security headers, rate-limit headers, auth guard, and gateway HMAC chec
       "x-forwarded-for": "203.0.113.99",
     });
     assert.equal(bannedRes.status, 403);
+
+    // Subnet /24 ban blocks ALL rotating IPs in that proxy pool
+    assert.equal(extractIpSubnet("203.0.114.45"), "203.0.114.0/24");
+    assert.equal(extractIpSubnet("2001:db8:85a3:1::42"), "2001:db8:85a3:1::/64");
+    markIpBannedInCache("203.0.114.0/24", "Proxy subnet spam ban", Date.now() + 60000);
+    const rotatedIpRes = await requestHttp(server, "GET", "/api/user/profile", undefined, {
+      "x-forwarded-for": "203.0.114.199",
+    });
+    assert.equal(rotatedIpRes.status, 403);
+
+    // Unsigned raw script POST /api/auth/signup is rejected with 403
+    const rawScriptSignup = await requestHttp(
+      server,
+      "POST",
+      "/api/auth/signup",
+      { name: "Bot", phone: "9876543210", password: "pass" },
+      { "x-forwarded-for": "198.51.100.10" }
+    );
+    assert.equal(rawScriptSignup.status, 403);
+
+    // Properly signed app request passes signature guard (reaches 400 validation, not 403) and blocks replay
+    const ts = String(Math.floor(Date.now() / 1000));
+    const nonce = "test_nonce_1234567890";
+    const deviceId = "zk_test_device_01";
+    const sig = computeClientRequestSignature({
+      method: "POST",
+      path: "/api/auth/signup",
+      ts,
+      nonce,
+      deviceId,
+    });
+    const signedReq = await requestHttp(
+      server,
+      "POST",
+      "/api/auth/signup",
+      { name: "A", phone: "123", deviceId },
+      {
+        "x-forwarded-for": "198.51.100.20",
+        "x-device-id": deviceId,
+        "x-zenko-ts": ts,
+        "x-zenko-nonce": nonce,
+        "x-zenko-sig": sig,
+      }
+    );
+    assert.equal(signedReq.status, 400);
+
+    // Replaying the exact same nonce is blocked with 403
+    const replayReq = await requestHttp(
+      server,
+      "POST",
+      "/api/auth/signup",
+      { name: "A", phone: "123", deviceId },
+      {
+        "x-forwarded-for": "198.51.100.20",
+        "x-device-id": deviceId,
+        "x-zenko-ts": ts,
+        "x-zenko-nonce": nonce,
+        "x-zenko-sig": sig,
+      }
+    );
+    assert.equal(replayReq.status, 403);
+
+    // PoW challenge issuance & single-use solution verification
+    const { challenge, difficulty } = issuePowChallenge("198.51.100.30", "198.51.100.0/24");
+    assert.ok(challenge.includes("198.51.100.0/24"));
+    let solNonce = "";
+    for (let i = 0; i < 500000; i++) {
+      const candidate = i.toString(16);
+      const digest = crypto.createHash("sha256").update(`${challenge}:${candidate}`).digest();
+      let ok = true;
+      let rem = difficulty;
+      for (const b of digest) {
+        if (rem <= 0) break;
+        if (rem >= 8) {
+          if (b !== 0) { ok = false; break; }
+          rem -= 8;
+        } else {
+          if ((b & ((0xff << (8 - rem)) & 0xff)) !== 0) ok = false;
+          rem = 0;
+        }
+      }
+      if (ok) {
+        solNonce = candidate;
+        break;
+      }
+    }
+    assert.ok(solNonce.length > 0);
+    assert.equal(
+      verifyPowSolution({
+        challenge,
+        nonce: solNonce,
+        ip: "198.51.100.30",
+        subnet: "198.51.100.0/24",
+      }),
+      true
+    );
+    // Second use of the same solved PoW challenge is rejected
+    assert.equal(
+      verifyPowSolution({
+        challenge,
+        nonce: solNonce,
+        ip: "198.51.100.30",
+        subnet: "198.51.100.0/24",
+      }),
+      false
+    );
   } finally {
     server.close();
   }

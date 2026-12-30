@@ -26,7 +26,13 @@ export const env = {
     spamBurstWindowMinutes: Math.max(1, Number(process.env.SPAM_BURST_WINDOW_MINUTES || 10)),
     maxSignupsPerIpBurst: Math.max(2, Number(process.env.MAX_SIGNUPS_PER_IP_BURST || 4)),
     maxSignupsPerIp24h: Math.max(3, Number(process.env.MAX_SIGNUPS_PER_IP_24H || 10)),
+    maxSignupsPerSubnetBurst: Math.max(3, Number(process.env.MAX_SIGNUPS_PER_SUBNET_BURST || 6)),
+    maxSignupsPerDeviceBurst: Math.max(2, Number(process.env.MAX_SIGNUPS_PER_DEVICE_BURST || 4)),
+    globalSignupsPerMinute: Math.max(5, Number(process.env.GLOBAL_SIGNUPS_PER_MINUTE_LIMIT || 15)),
     ipBanHours: Math.max(1, Number(process.env.IP_BAN_HOURS || 24)),
+    requireAppSignature: process.env.REQUIRE_APP_SIGNATURE !== "false",
+    appIntegritySecret: process.env.APP_INTEGRITY_SECRET || "zenko-client-shield-v2-2026",
+    powDifficultyBits: Math.min(22, Math.max(12, Number(process.env.POW_DIFFICULTY_BITS || 16))),
   },
 
   rates: {

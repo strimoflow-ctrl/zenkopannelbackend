@@ -3,6 +3,8 @@ import type { Request } from "express";
 
 export interface ClientDeviceTelemetry {
   clientIp: string;
+  ipSubnet: string;
+  hasProxyChain: boolean;
   userAgent: string;
   deviceId: string;
   deviceModel: string;
@@ -12,14 +14,29 @@ export interface ClientDeviceTelemetry {
   deviceFingerprint: string;
 }
 
+export function extractIpSubnet(ip: string): string {
+  const clean = ip.replace(/^::ffff:/, "").trim();
+  const ipv4Parts = clean.split(".");
+  if (ipv4Parts.length === 4 && ipv4Parts.every((p) => /^\d{1,3}$/.test(p))) {
+    return `${ipv4Parts[0]}.${ipv4Parts[1]}.${ipv4Parts[2]}.0/24`;
+  }
+  if (clean.includes(":")) {
+    const groups = clean.split(":").filter(Boolean);
+    if (groups.length >= 4) {
+      return `${groups.slice(0, 4).join(":")}::/64`;
+    }
+  }
+  return clean || "unknown";
+}
+
 export function extractClientIp(req: Request): string {
   const cfIp = req.headers["cf-connecting-ip"];
   if (typeof cfIp === "string" && cfIp.trim()) {
-    return cfIp.trim();
+    return cfIp.trim().replace(/^::ffff:/, "");
   }
   const xff = req.headers["x-forwarded-for"];
   if (typeof xff === "string" && xff.trim()) {
-    return xff.split(",")[0].trim();
+    return xff.split(",")[0].trim().replace(/^::ffff:/, "");
   }
   return (req.ip || req.socket.remoteAddress || "unknown").replace(/^::ffff:/, "");
 }
@@ -66,6 +83,11 @@ export function extractDeviceTelemetry(req: Request): ClientDeviceTelemetry {
     .slice(0, 30);
 
   const clientIp = extractClientIp(req);
+  const ipSubnet = extractIpSubnet(clientIp);
+  const xffHeader = String(req.headers["x-forwarded-for"] || "");
+  const hasProxyChain =
+    (xffHeader.includes(",") && xffHeader.split(",").length > 2) ||
+    Boolean(req.headers["via"]);
   const userAgent = String(req.headers["user-agent"] || "").slice(0, 256);
 
   // Server-computed deterministic SHA-256 fingerprint
@@ -83,6 +105,8 @@ export function extractDeviceTelemetry(req: Request): ClientDeviceTelemetry {
 
   return {
     clientIp,
+    ipSubnet,
+    hasProxyChain,
     userAgent,
     deviceId: rawDeviceId,
     deviceModel,
