@@ -153,6 +153,8 @@ function normalizeToCanonicalUpiQr(
     const pa = (sp.get("pa") || "").trim();
     if (!pa || !pa.includes("@")) return null;
 
+    // Deduplicate repeated keys (some cashiers emit pa=...&pa=...)
+    sp.set("pa", pa);
     if (!sp.has("cu")) sp.set("cu", "INR");
     if (!sp.has("am")) sp.set("am", payAmount.toFixed(2));
     if (!sp.has("tn") && !sp.has("tr")) sp.set("tn", orderNo);
@@ -242,11 +244,115 @@ export function parseCashierPayload(
   };
 }
 
+/**
+ * Extracts `platOrderNum` & `mchId` from SPA cashier URLs like:
+ * `https://cashier.example.com/newcashier/#/v9?orderNum=...&mchId=...`
+ */
+export function extractCashierSpaParams(
+  codeUrl: string
+): { origin: string; platOrderNum: string; mchId: string } | null {
+  try {
+    const u = new URL(codeUrl);
+    const hashQuery = u.hash.includes("?") ? u.hash.split("?").slice(1).join("?") : "";
+    const hashParams = new URLSearchParams(hashQuery);
+    const platOrderNum =
+      hashParams.get("orderNum") ||
+      hashParams.get("order_num") ||
+      u.searchParams.get("orderNum") ||
+      u.searchParams.get("order_num") ||
+      "";
+    const mchId =
+      hashParams.get("mchId") ||
+      hashParams.get("mch_id") ||
+      u.searchParams.get("mchId") ||
+      u.searchParams.get("mch_id") ||
+      "";
+
+    if (platOrderNum && mchId) {
+      return { origin: u.origin, platOrderNum, mchId };
+    }
+  } catch {
+    // Ignore malformed URL
+  }
+  return null;
+}
+
+/**
+ * Parses `/checkout/counter` JSON response (`data.upi`, `data.upiQrCode`, `data.paytmUrl`).
+ */
+export function parseCounterApiResponse(
+  json: Record<string, unknown>,
+  orderNo: string,
+  payAmount: number
+): { upiId: string; qrData: string } | null {
+  const payload =
+    json && typeof json.data === "object" && json.data !== null
+      ? (json.data as Record<string, unknown>)
+      : json;
+
+  const rawQr = String(payload.upiQrCode || payload.paytmUrl || "").trim();
+  const directUpi = String(payload.upi || payload.upiId || "").trim();
+
+  if (rawQr) {
+    const normalized = normalizeToCanonicalUpiQr(rawQr, orderNo, payAmount);
+    if (normalized) {
+      return {
+        upiId: directUpi || normalized.upiId,
+        qrData: normalized.qrData,
+      };
+    }
+  }
+
+  if (directUpi && directUpi.includes("@")) {
+    return {
+      upiId: directUpi,
+      qrData: `upi://pay?pa=${encodeURIComponent(directUpi)}&pn=${encodeURIComponent(
+        env.gateway.fallbackUpiName || "ZenkoPay"
+      )}&am=${payAmount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(orderNo)}`,
+    };
+  }
+  return null;
+}
+
 export async function extractCashierPaymentDetails(
   codeUrl: string,
   orderNo: string,
   payAmount: number
 ): Promise<{ upiId: string; qrData: string }> {
+  // 1) Fast path for Vue/SPA cashiers (e.g. `#/v9?orderNum=...&mchId=...`) via `/checkout/counter`
+  const spaParams = extractCashierSpaParams(codeUrl);
+  if (spaParams) {
+    try {
+      const counterRes = await fetch(`${spaParams.origin}/checkout/counter`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          Origin: spaParams.origin,
+          Referer: `${spaParams.origin}/newcashier/`,
+          "User-Agent":
+            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+          "X-Request-ID": `${Date.now()}-zk${Math.random().toString(36).slice(2, 8)}`,
+          "X-Request-Timestamp": new Date().toISOString(),
+        },
+        body: JSON.stringify({
+          platOrderNum: spaParams.platOrderNum,
+          mchId: spaParams.mchId,
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
+
+      if (counterRes.ok) {
+        const counterJson = (await counterRes.json()) as Record<string, unknown>;
+        const counterParsed = parseCounterApiResponse(counterJson, orderNo, payAmount);
+        if (counterParsed) return counterParsed;
+      }
+    } catch {
+      // Fall through to generic HTML/API extraction
+    }
+  }
+
+  // 2) Generic HTML / JSON fallback
   const res = await fetch(codeUrl, {
     method: "GET",
     headers: {

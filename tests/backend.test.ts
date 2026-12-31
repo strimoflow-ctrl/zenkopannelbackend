@@ -30,7 +30,9 @@ import { TtlCache } from "../src/utils/cache";
 import { calculateFixedCommission } from "../src/services/settlementService";
 import { computeGatewayHmac } from "../src/routes/gateway";
 import {
+  extractCashierSpaParams,
   parseCashierPayload,
+  parseCounterApiResponse,
   signMerchantParams,
   verifyMerchantCallbackSign,
 } from "../src/services/merchantGateway";
@@ -545,6 +547,32 @@ test("4. Security headers, rate-limit headers, auth guard, and gateway HMAC chec
     assert.equal(extracted.upiId, "7848900240@mbkns");
     assert.ok(extracted.qrData.startsWith("upi://pay?"));
     assert.ok(extracted.qrData.includes("pa=7848900240%40mbkns"));
+
+    // Vue SPA cashier (`#/v9?orderNum=...&mchId=...`) + `/checkout/counter` parser
+    const spa = extractCashierSpaParams(
+      "https://cashier.bule.world/newcashier/#/v9?orderNum=CjYURUFqaHZ4ZUVBbQQAZmNCfExDYA%3D%3D&mchId=S820260629142452000007"
+    );
+    assert.ok(spa);
+    assert.equal(spa.origin, "https://cashier.bule.world");
+    assert.equal(spa.platOrderNum, "CjYURUFqaHZ4ZUVBbQQAZmNCfExDYA==");
+    assert.equal(spa.mchId, "S820260629142452000007");
+
+    const counterParsed = parseCounterApiResponse(
+      {
+        code: 0,
+        data: {
+          upi: "8890973836@superyes",
+          upiQrCode:
+            "upi://pay?pa=8890973836@superyes&pa=8890973836@superyes&pn=LAKHAN&am=830.00&cu=INR&tn=4BbEF6dSg&tr=4BbEF6dSg",
+        },
+      },
+      "ZKINR830",
+      830
+    );
+    assert.ok(counterParsed);
+    assert.equal(counterParsed.upiId, "8890973836@superyes");
+    assert.equal(counterParsed.qrData.match(/pa=/g)?.length, 1);
+    assert.ok(counterParsed.qrData.includes("tr=4BbEF6dSg"));
 
     // Unauthenticated sync-status & invalid payin-notify rejected
     const unauthSync = await requestHttp(
