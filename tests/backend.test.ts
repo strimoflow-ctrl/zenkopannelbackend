@@ -36,6 +36,14 @@ import {
   signMerchantParams,
   verifyMerchantCallbackSign,
 } from "../src/services/merchantGateway";
+import {
+  buildWithdrawalProofCaption,
+  maskAccountForProof,
+  maskHolderName,
+  maskIfscForProof,
+  maskUtrForProof,
+  renderWithdrawalProofPng,
+} from "../src/services/proofCardGenerator";
 import { env } from "../src/config/env";
 
 function requestHttp(
@@ -591,6 +599,35 @@ test("4. Security headers, rate-limit headers, auth guard, and gateway HMAC chec
     );
     assert.equal(badNotify.status, 401);
     assert.equal(env.gateway.orderExpireMinutes, 30);
+
+    // Payout proof card masking & PNG renderer checks (no PII leak)
+    assert.equal(maskHolderName("RAHUL SHARMA"), "Ra*** Sh***a");
+    assert.equal(maskAccountForProof("50100234567890"), "XXXXXX7890");
+    assert.equal(maskIfscForProof("HDFC0001234"), "HDFCXXXX234");
+    assert.equal(maskUtrForProof("636319847210"), "6363XXXX7210");
+
+    const sampleProofInput = {
+      withdrawNo: "WD-849210",
+      amount: 4500,
+      accountHolder: "RAHUL SHARMA",
+      bankName: "HDFC Bank",
+      accountNumber: "50100234567890",
+      ifscCode: "HDFC0001234",
+      bankUtr: "636319847210",
+      settledAt: new Date(),
+    };
+    const proofPng = renderWithdrawalProofPng(sampleProofInput);
+    // Valid PNG magic header: 0x89 0x50 0x4E 0x47
+    assert.equal(proofPng[0], 0x89);
+    assert.equal(proofPng[1], 0x50);
+    assert.equal(proofPng[2], 0x4e);
+    assert.equal(proofPng[3], 0x47);
+    assert.ok(proofPng.byteLength > 20_000);
+
+    const proofCaption = buildWithdrawalProofCaption(sampleProofInput);
+    assert.ok(proofCaption.includes("Ra*** Sh***a"));
+    assert.ok(proofCaption.includes("XXXXXX7890"));
+    assert.equal(proofCaption.includes("50100234567890"), false);
   } finally {
     server.close();
   }

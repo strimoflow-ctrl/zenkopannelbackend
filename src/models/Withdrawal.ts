@@ -19,6 +19,8 @@ export interface IWithdrawal extends Document {
   ipAddress: string;
   deviceId: string;
   settledAt?: Date | null;
+  proofPostedAt?: Date | null;
+  proofChannelMsgId?: number | null;
   createdAt: Date;
 }
 
@@ -47,6 +49,8 @@ const withdrawalSchema = new Schema<IWithdrawal>(
     ipAddress: { type: String, default: "" },
     deviceId: { type: String, default: "" },
     settledAt: { type: Date, default: null },
+    proofPostedAt: { type: Date, default: null },
+    proofChannelMsgId: { type: Number, default: null },
   },
   { timestamps: true }
 );

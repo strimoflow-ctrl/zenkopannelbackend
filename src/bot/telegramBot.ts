@@ -6,6 +6,11 @@ import {
   type ITelegramBotDailyStat,
 } from "../models/TelegramAnalytics";
 import {
+  buildWithdrawalProofCaption,
+  renderWithdrawalProofPng,
+  type PayoutProofCardInput,
+} from "../services/proofCardGenerator";
+import {
   evaluateTelegramSpam,
   flushTelegramAnalyticsToDb,
   formatIstDateTime,
@@ -141,6 +146,73 @@ export async function callTelegramApi(
     throw new Error(`Telegram ${method} failed: ${data.description || res.status}`);
   }
   return data.result;
+}
+
+export async function sendTelegramPhotoBuffer(params: {
+  chatId: string | number;
+  photoBuffer: Buffer;
+  filename: string;
+  caption?: string;
+  parseMode?: "Markdown" | "HTML";
+  replyMarkup?: Record<string, unknown>;
+}): Promise<any> {
+  if (!env.telegram.botToken) return null;
+  const form = new FormData();
+  form.append("chat_id", String(params.chatId));
+  form.append(
+    "photo",
+    new Blob([new Uint8Array(params.photoBuffer)], { type: "image/png" }),
+    params.filename
+  );
+  if (params.caption) form.append("caption", params.caption);
+  if (params.parseMode) form.append("parse_mode", params.parseMode);
+  if (params.replyMarkup) {
+    form.append("reply_markup", JSON.stringify(params.replyMarkup));
+  }
+
+  const res = await fetch(
+    `https://api.telegram.org/bot${env.telegram.botToken}/sendPhoto`,
+    { method: "POST", body: form }
+  );
+  const data = (await res.json()) as {
+    ok?: boolean;
+    description?: string;
+    result?: unknown;
+  };
+  if (!data.ok) {
+    throw new Error(`Telegram sendPhoto failed: ${data.description || res.status}`);
+  }
+  return data.result;
+}
+
+export async function postWithdrawalProofToChannel(
+  input: PayoutProofCardInput
+): Promise<{ messageId: number } | null> {
+  if (!env.telegram.botToken || !env.telegram.proofsChatId) return null;
+
+  const pngBuffer = renderWithdrawalProofPng(input);
+  const caption = buildWithdrawalProofCaption(input);
+
+  const result = await sendTelegramPhotoBuffer({
+    chatId: env.telegram.proofsChatId,
+    photoBuffer: pngBuffer,
+    filename: `${input.withdrawNo}_proof.png`,
+    caption,
+    parseMode: "Markdown",
+    replyMarkup: {
+      inline_keyboard: [
+        [
+          {
+            text: "📲 Download Zenko App",
+            url: `https://t.me/${env.telegram.botUsername}?start=proof`,
+          },
+        ],
+      ],
+    },
+  });
+
+  const msgId = Number(result?.message_id || 0);
+  return msgId > 0 ? { messageId: msgId } : null;
 }
 
 async function sendOfficialApk(chatId: number): Promise<void> {
@@ -380,7 +452,8 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
       cmd === "/cancel" ||
       cmd === "/botstatus" ||
       cmd === "/admin" ||
-      cmd === "/unblock"
+      cmd === "/unblock" ||
+      cmd === "/testproof"
     ) {
       if (!isTelegramAdmin(senderId)) {
         if (senderId) {
@@ -445,6 +518,26 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
         return;
       }
 
+      if (cmd === "/testproof") {
+        const posted = await postWithdrawalProofToChannel({
+          withdrawNo: `WD-${Date.now().toString().slice(-6)}`,
+          amount: 4500,
+          accountHolder: "RAHUL SHARMA",
+          bankName: "HDFC Bank",
+          accountNumber: "50100234567890",
+          ifscCode: "HDFC0001234",
+          bankUtr: "636319847210",
+          settledAt: new Date(),
+        });
+        await callTelegramApi("sendMessage", {
+          chat_id: chatId,
+          text: posted
+            ? `✅ Sample proof card posted to ${env.telegram.proofsChatId} (msg #${posted.messageId}).`
+            : "⚠️ Channel posting is not configured.",
+        });
+        return;
+      }
+
       if (cmd === "/botstatus" || cmd === "/admin") {
         const media = await syncBotMediaFromDb();
         const ramSummary = getTelegramGuardSummary();
@@ -474,6 +567,7 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
             "*Admin Commands:*",
             "• `/setaudio` — Update welcome Audio/Voice",
             "• `/setapk` — Update official APK build",
+            "• `/testproof` — Post sample proof to channel",
             "• `/unblock <userId>` — Remove 24h spam block",
             "• `/cancel` — Cancel pending upload",
           ].join("\n"),
