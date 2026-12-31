@@ -2,10 +2,6 @@ import mongoose from "mongoose";
 import { env } from "../config/env";
 import { BotConfigModel, type IBotConfig } from "../models/BotConfig";
 import {
-  TelegramBotDailyStatModel,
-  type ITelegramBotDailyStat,
-} from "../models/TelegramAnalytics";
-import {
   buildBuyProofCaption,
   buildWithdrawalProofCaption,
   renderWithdrawalProofPng,
@@ -13,14 +9,13 @@ import {
 } from "../services/proofCardGenerator";
 import {
   evaluateTelegramSpam,
-  flushTelegramAnalyticsToDb,
+  flushBotUsersToDb,
   formatIstDateTime,
-  getIstDateKey,
-  getTelegramGuardSummary,
-  recordTelegramAction,
-  startAnalyticsFlushScheduler,
-  stopAnalyticsFlushScheduler,
-  syncBotBlocksFromDb,
+  getTelegramBotUserStats,
+  registerUniqueBotUser,
+  startBotUsersFlushScheduler,
+  stopBotUsersFlushScheduler,
+  syncBotGuardFromDb,
   unblockTelegramUser,
 } from "./telegramGuard";
 
@@ -379,11 +374,6 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
         return;
       }
       if (spam.decision === "warn") {
-        recordTelegramAction({
-          userId: senderId,
-          username: cq.from.username,
-          action: "spam_warning",
-        });
         await callTelegramApi("answerCallbackQuery", {
           callback_query_id: cq.id,
           text: "⚠️ Please don't spam!",
@@ -398,11 +388,6 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
         return;
       }
       if (spam.decision === "block_now") {
-        recordTelegramAction({
-          userId: senderId,
-          username: cq.from.username,
-          action: "blocked_24h",
-        });
         await callTelegramApi("answerCallbackQuery", {
           callback_query_id: cq.id,
           text: `🚫 Blocked for ${env.telegram.spamBlockHours}h due to spamming.`,
@@ -418,11 +403,6 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
       }
 
       if (isDownloadClick) {
-        recordTelegramAction({
-          userId: senderId,
-          username: cq.from.username,
-          action: "download_apk",
-        });
         await callTelegramApi("answerCallbackQuery", {
           callback_query_id: cq.id,
           text: "📲 Sending Official Zenko App...",
@@ -431,11 +411,6 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
           await sendOfficialApk(chatId);
         }
       } else {
-        recordTelegramAction({
-          userId: senderId,
-          username: cq.from.username,
-          action: "other",
-        });
         await callTelegramApi("answerCallbackQuery", { callback_query_id: cq.id });
       }
       return;
@@ -471,12 +446,6 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
             return;
           }
           if (spam.decision === "block_now" && spam.blockedUntil) {
-            recordTelegramAction({
-              userId: senderId,
-              username: msg.from?.username,
-              firstName: msg.from?.first_name,
-              action: "blocked_24h",
-            });
             await callTelegramApi("sendMessage", {
               chat_id: chatId,
               text: `🚫 You have been blocked for ${env.telegram.spamBlockHours} hours due to repeated spamming.\n\n⏳ Unblocks at: ${formatIstDateTime(spam.blockedUntil)}`,
@@ -593,16 +562,7 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
 
       if (cmd === "/botstatus" || cmd === "/admin") {
         const media = await syncBotMediaFromDb();
-        const ramSummary = getTelegramGuardSummary();
-        let dbStartsToday = 0;
-        let dbDownloadsToday = 0;
-        if (mongoose.connection.readyState === 1) {
-          const todayDoc = await TelegramBotDailyStatModel.findOne({
-            dateKey: getIstDateKey(),
-          }).lean<ITelegramBotDailyStat | null>();
-          dbStartsToday = todayDoc?.starts ?? 0;
-          dbDownloadsToday = todayDoc?.downloadClicks ?? 0;
-        }
+        const stats = await getTelegramBotUserStats();
         await callTelegramApi("sendMessage", {
           chat_id: chatId,
           text: [
@@ -611,11 +571,8 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
             `🎧 Audio: ${media.audioFileId ? `Set (${media.audioType})` : "Not set"}`,
             `📦 APK: ${media.apkFileId ? `Set (${media.apkFileName})` : "Not set"}`,
             "",
-            "📊 *Today's Bot Stats (DB + RAM Buffer):*",
-            `• Starts: ${dbStartsToday + ramSummary.pendingStartsToday}`,
-            `• App Downloads Clicked: ${dbDownloadsToday + ramSummary.pendingDownloadsToday}`,
-            `• Pending Batch Users: ${ramSummary.pendingUsers} (flushes every ${env.telegram.analyticsFlushMinutes}m)`,
-            `• Active 24h Blocked IDs: ${ramSummary.activeBlockedUsers}`,
+            `👥 *Bot Users:* ${stats.totalBotUsers}`,
+            `🚫 *Active 24h Blocked IDs:* ${stats.activeBlockedUsers}`,
             "",
             "*Admin Commands:*",
             "• `/setaudio` — Update welcome Audio/Voice",
@@ -701,12 +658,6 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
         return;
       }
       if (spam.decision === "warn") {
-        recordTelegramAction({
-          userId: senderId,
-          username: msg.from?.username,
-          firstName: msg.from?.first_name,
-          action: "spam_warning",
-        });
         await callTelegramApi("sendMessage", {
           chat_id: chatId,
           text: `⚠️ Don't spam! Please slow down and wait a few seconds.\n(Warning ${spam.strikes}/${spam.warningLimit} — Continued spamming will block your ID for ${env.telegram.spamBlockHours} hours.)`,
@@ -714,12 +665,6 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
         return;
       }
       if (spam.decision === "block_now" && spam.blockedUntil) {
-        recordTelegramAction({
-          userId: senderId,
-          username: msg.from?.username,
-          firstName: msg.from?.first_name,
-          action: "blocked_24h",
-        });
         await callTelegramApi("sendMessage", {
           chat_id: chatId,
           text: `🚫 You have been blocked for ${env.telegram.spamBlockHours} hours due to repeated spamming.\n\n⏳ Unblocks at: ${formatIstDateTime(spam.blockedUntil)}`,
@@ -730,11 +675,10 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
 
     if (text.startsWith("/start")) {
       if (senderId) {
-        recordTelegramAction({
+        registerUniqueBotUser({
           userId: senderId,
           username: msg.from?.username,
           firstName: msg.from?.first_name,
-          action: "start",
         });
       }
       await sendStartBundle(chatId);
@@ -742,27 +686,11 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
     }
 
     if (text.startsWith("/app") || text.startsWith("/download")) {
-      if (senderId) {
-        recordTelegramAction({
-          userId: senderId,
-          username: msg.from?.username,
-          firstName: msg.from?.first_name,
-          action: "download_apk",
-        });
-      }
       await sendOfficialApk(chatId);
       return;
     }
 
     if (text) {
-      if (senderId) {
-        recordTelegramAction({
-          userId: senderId,
-          username: msg.from?.username,
-          firstName: msg.from?.first_name,
-          action: "other",
-        });
-      }
       await callTelegramApi("sendMessage", {
         chat_id: chatId,
         text: "Tap a button below or send /start anytime:",
@@ -813,10 +741,10 @@ export async function startTelegramBot(): Promise<void> {
   }
 
   await syncBotMediaFromDb();
-  const loadedBlocks = await syncBotBlocksFromDb().catch(() => 0);
-  startAnalyticsFlushScheduler();
+  const loadedBlocks = await syncBotGuardFromDb().catch(() => 0);
+  startBotUsersFlushScheduler();
   console.log(
-    `[Zenko TelegramBot] Guard active (${loadedBlocks} blocked IDs synced, ${env.telegram.analyticsFlushMinutes}m batch MongoDB flush).`
+    `[Zenko TelegramBot] Guard active (${loadedBlocks} blocked IDs synced, ${env.telegram.analyticsFlushMinutes}m unique-user DB flush).`
   );
 
   if (env.telegram.useWebhook) {
@@ -839,6 +767,6 @@ export async function stopTelegramBot(): Promise<void> {
   pollingActive = false;
   pollingAbort?.abort();
   pollingAbort = null;
-  stopAnalyticsFlushScheduler();
-  await flushTelegramAnalyticsToDb();
+  stopBotUsersFlushScheduler();
+  await flushBotUsersToDb();
 }

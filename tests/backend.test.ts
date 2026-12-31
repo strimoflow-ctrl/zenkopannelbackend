@@ -20,8 +20,8 @@ import {
 } from "../src/bot/telegramBot";
 import {
   evaluateTelegramSpam,
-  getTelegramGuardSummary,
-  recordTelegramAction,
+  getTelegramBotUserStats,
+  registerUniqueBotUser,
   resetTelegramGuardForTests,
   unblockTelegramUser,
 } from "../src/bot/telegramGuard";
@@ -501,14 +501,14 @@ test("4. Security headers, rate-limit headers, auth guard, and gateway HMAC chec
       "allow"
     );
 
-    // Batched analytics buffers /start & download_apk in RAM without hitting DB per click
-    recordTelegramAction({ userId: 888001, username: "buyer1", action: "start" });
-    recordTelegramAction({ userId: 888001, username: "buyer1", action: "download_apk" });
-    recordTelegramAction({ userId: 888002, username: "buyer2", action: "start" });
-    const summary = getTelegramGuardSummary();
-    assert.equal(summary.pendingUsers, 2);
-    assert.equal(summary.pendingStartsToday, 2);
-    assert.equal(summary.pendingDownloadsToday, 1);
+    // Unique Bot Users tracker: repeat /start from same account counts ONLY once!
+    resetTelegramGuardForTests();
+    assert.equal(registerUniqueBotUser({ userId: 888001, username: "buyer1" }), true);
+    assert.equal(registerUniqueBotUser({ userId: 888001, username: "buyer1" }), false);
+    assert.equal(registerUniqueBotUser({ userId: 888001, username: "buyer1" }), false);
+    assert.equal(registerUniqueBotUser({ userId: 888002, username: "buyer2" }), true);
+    const botUserStats = await getTelegramBotUserStats();
+    assert.equal(botUserStats.totalBotUsers, 2);
     resetTelegramGuardForTests();
 
     // Merchant Gateway MD5 signing (matches Section 1.2 doc vector), dynamic callback verification, & cashier HTML extractor

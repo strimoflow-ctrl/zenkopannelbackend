@@ -30,10 +30,7 @@ import { BankAccountModel } from "./models/BankAccount";
 import { OrderModel } from "./models/Order";
 import { WithdrawalModel } from "./models/Withdrawal";
 import { LedgerModel, SecurityLogModel } from "./models/Ledger";
-import {
-  TelegramBotDailyStatModel,
-  TelegramBotUserModel,
-} from "./models/TelegramAnalytics";
+import { TelegramBotUserModel } from "./models/TelegramAnalytics";
 
 let keepAliveTimer: NodeJS.Timeout | null = null;
 
@@ -183,7 +180,6 @@ export async function connectAndSyncDatabase(): Promise<void> {
     LedgerModel.syncIndexes(),
     SecurityLogModel.syncIndexes(),
     TelegramBotUserModel.syncIndexes(),
-    TelegramBotDailyStatModel.syncIndexes(),
   ]);
 }
 
