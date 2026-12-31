@@ -11,17 +11,21 @@ export interface IOrder extends Document {
   gatewayUpiId: string;
   gatewayQrData: string;
   gatewayOrderId?: string | null;
+  gatewayFee?: number;
   gatewayCodeUrl?: string | null;
   usdtAddress: string;
   usdtNetwork: string;
   utr?: string | null;
+  utrSubmittedAt?: Date | null;
   screenshotUrl?: string | null;
   screenshotKey?: string | null;
+  screenshotStorage?: "r2" | "local" | null;
   status: "PENDING" | "VERIFYING" | "VERIFIED" | "REJECTED";
   rejectionReason?: string | null;
   ipAddress: string;
   deviceId: string;
   verifiedAt?: Date | null;
+  rejectedAt?: Date | null;
   createdAt: Date;
 }
 
@@ -37,12 +41,20 @@ const orderSchema = new Schema<IOrder>(
     gatewayUpiId: { type: String, required: true },
     gatewayQrData: { type: String, required: true },
     gatewayOrderId: { type: String, default: null },
+    gatewayFee: { type: Number, default: 0 },
     gatewayCodeUrl: { type: String, default: null, select: false },
     usdtAddress: { type: String, default: "" },
     usdtNetwork: { type: String, default: "TRC20" },
     utr: { type: String, default: undefined },
+    utrSubmittedAt: { type: Date, default: null },
     screenshotUrl: { type: String, default: null },
     screenshotKey: { type: String, default: null, select: false },
+    screenshotStorage: {
+      type: String,
+      enum: ["r2", "local", null],
+      default: null,
+      select: false,
+    },
     status: {
       type: String,
       enum: ["PENDING", "VERIFYING", "VERIFIED", "REJECTED"],
@@ -53,6 +65,7 @@ const orderSchema = new Schema<IOrder>(
     ipAddress: { type: String, default: "" },
     deviceId: { type: String, default: "" },
     verifiedAt: { type: Date, default: null },
+    rejectedAt: { type: Date, default: null },
   },
   { timestamps: true }
 );

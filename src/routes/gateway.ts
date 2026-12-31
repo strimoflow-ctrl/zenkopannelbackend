@@ -30,6 +30,8 @@ async function handleMerchantPayInNotify(data: Record<string, unknown>): Promise
   const businessNo = String(data.businessNo || "").trim();
   const rawPaid = data.realAmount ?? data.amount;
   const actualPaidAmount = rawPaid !== undefined ? Number(rawPaid) : undefined;
+  const rawFee = data.totalFee;
+  const gatewayFee = rawFee !== undefined ? Number(rawFee) : undefined;
 
   if (!orderNo) return;
 
@@ -42,11 +44,17 @@ async function handleMerchantPayInNotify(data: Record<string, unknown>): Promise
         typeof actualPaidAmount === "number" && Number.isFinite(actualPaidAmount)
           ? actualPaidAmount
           : undefined,
+      gatewayOrderId: businessNo || undefined,
+      gatewayFee:
+        typeof gatewayFee === "number" && Number.isFinite(gatewayFee)
+          ? gatewayFee
+          : undefined,
     });
   } else if (orderState === "2" || orderState === "4") {
     await rejectOrderAtomic({
       orderNo,
       reason: String(data.msg || "Payment failed or closed by gateway"),
+      gatewayOrderId: businessNo || undefined,
     });
   }
 }

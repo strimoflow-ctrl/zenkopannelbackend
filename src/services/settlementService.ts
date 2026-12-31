@@ -55,6 +55,8 @@ export async function verifyAndCreditOrderAtomic(params: {
   orderNo: string;
   utr?: string;
   actualPaidAmount?: number;
+  gatewayOrderId?: string;
+  gatewayFee?: number;
 }): Promise<{ ok: boolean; alreadyVerified?: boolean; error?: string }> {
   const initialOrder = await OrderModel.findOne({ orderNo: params.orderNo });
   if (!initialOrder) {
@@ -101,6 +103,14 @@ export async function verifyAndCreditOrderAtomic(params: {
     if (params.utr && !order.utr) {
       order.utr = params.utr.trim();
     }
+    if (params.gatewayOrderId) {
+      order.gatewayOrderId = params.gatewayOrderId.trim();
+    }
+    if (typeof params.gatewayFee === "number" && Number.isFinite(params.gatewayFee)) {
+      order.gatewayFee = round2(params.gatewayFee);
+    }
+    order.rejectionReason = null;
+    order.rejectedAt = null;
     order.verifiedAt = new Date();
     await order.save();
 
@@ -133,6 +143,7 @@ export async function verifyAndCreditOrderAtomic(params: {
 export async function rejectOrderAtomic(params: {
   orderNo: string;
   reason?: string;
+  gatewayOrderId?: string;
 }): Promise<{ ok: boolean }> {
   const initialOrder = await OrderModel.findOne({ orderNo: params.orderNo });
   if (!initialOrder) return { ok: false };
@@ -144,6 +155,10 @@ export async function rejectOrderAtomic(params: {
     }
     order.status = "REJECTED";
     order.rejectionReason = params.reason || "Payment failed or closed by gateway";
+    order.rejectedAt = new Date();
+    if (params.gatewayOrderId && !order.gatewayOrderId) {
+      order.gatewayOrderId = params.gatewayOrderId.trim();
+    }
     await order.save();
     invalidateUserCaches(order.userId);
     return { ok: true };
@@ -258,6 +273,7 @@ export async function expireStalePendingOrders(
     $set: {
       status: "REJECTED",
       rejectionReason: `Order expired after ${expireMinutes} minutes without payment.`,
+      rejectedAt: new Date(),
     },
   });
 
@@ -292,6 +308,8 @@ export async function expireStalePendingOrders(
             orderNo: ord.orderNo,
             utr: q.businessNo,
             actualPaidAmount: q.amount,
+            gatewayOrderId: q.businessNo,
+            gatewayFee: q.totalFee,
           });
           changed++;
           continue;

@@ -323,7 +323,9 @@ ordersRouter.post(
 
     // Never expose raw Cloudflare R2 bucket/URL — serve only via authenticated backend proxy
     order.screenshotUrl = `/api/orders/${order._id}/proof-image`;
+    order.screenshotStorage = storedToR2 ? "r2" : "local";
     order.utr = utr;
+    order.utrSubmittedAt = new Date();
     order.status = "VERIFYING";
     await order.save();
 
@@ -339,6 +341,7 @@ ordersRouter.post(
 
     const safeOrder = order.toObject();
     delete safeOrder.screenshotKey;
+    delete safeOrder.screenshotStorage;
     delete safeOrder.gatewayCodeUrl;
     res.json({ success: true, code: 200, data: safeOrder });
   }
@@ -377,11 +380,14 @@ ordersRouter.post("/:id/sync-status", async (req: AuthenticatedRequest, res) => 
           orderNo: order.orderNo,
           utr: q.businessNo,
           actualPaidAmount: q.amount,
+          gatewayOrderId: q.businessNo,
+          gatewayFee: q.totalFee,
         });
       } else if (q.orderState === "2" || q.orderState === "4") {
         await rejectOrderAtomic({
           orderNo: order.orderNo,
           reason: "Payment failed or expired at gateway",
+          gatewayOrderId: q.businessNo,
         });
       } else if (
         order.status === "VERIFYING" &&
