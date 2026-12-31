@@ -63,6 +63,7 @@ export const env = {
     maxPendingOrders: Math.max(1, Number(process.env.MAX_PENDING_ORDERS || 5)),
     maxPendingWithdrawals: Math.max(1, Number(process.env.MAX_PENDING_WITHDRAWALS || 3)),
     maxBanksPerUser: Math.max(1, Number(process.env.MAX_BANKS_PER_USER || 5)),
+    orderExpireMinutes: Math.max(5, Number(process.env.ORDER_EXPIRE_MINUTES || 30)),
     requireWithdrawPin: process.env.REQUIRE_WITHDRAW_PIN !== "false",
   },
 

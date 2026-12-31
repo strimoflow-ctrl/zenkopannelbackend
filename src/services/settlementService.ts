@@ -4,6 +4,10 @@ import { OrderModel } from "../models/Order";
 import { UserModel } from "../models/User";
 import { WithdrawalModel } from "../models/Withdrawal";
 import { invalidateUserCaches } from "../utils/cache";
+import {
+  isMerchantGatewayConfigured,
+  queryGatewayPayIn,
+} from "./merchantGateway";
 
 const userLocks = new Map<string, Promise<unknown>>();
 
@@ -226,4 +230,97 @@ export async function refundRejectedWithdrawalAtomic(params: {
     invalidateUserCaches(user.uid);
     return { ok: true };
   });
+}
+
+let orderExpiryTimer: NodeJS.Timeout | null = null;
+
+/**
+ * Automatically rejects unpaid PENDING orders older than ORDER_EXPIRE_MINUTES (30 min)
+ * so users never stay stuck behind the maxPendingOrders cap.
+ * For stale VERIFYING orders, checks gateway status first before marking timed out.
+ */
+export async function expireStalePendingOrders(
+  userId?: string,
+  expireMinutes = env.gateway.orderExpireMinutes
+): Promise<number> {
+  const cutoff = new Date(Date.now() - expireMinutes * 60_000);
+  const pendingFilter: Record<string, unknown> = {
+    status: "PENDING",
+    createdAt: { $lte: cutoff },
+  };
+  if (userId) pendingFilter.userId = userId;
+
+  const stalePendingUsers = userId
+    ? []
+    : await OrderModel.distinct("userId", pendingFilter);
+
+  const pendingRes = await OrderModel.updateMany(pendingFilter, {
+    $set: {
+      status: "REJECTED",
+      rejectionReason: `Order expired after ${expireMinutes} minutes without payment.`,
+    },
+  });
+
+  let changed = pendingRes.modifiedCount ?? 0;
+
+  if (userId && changed > 0) {
+    invalidateUserCaches(userId);
+  } else {
+    for (const uid of stalePendingUsers) {
+      if (typeof uid === "string" && uid) invalidateUserCaches(uid);
+    }
+  }
+
+  // Also check stale VERIFYING orders older than expireMinutes
+  const verifyingFilter: Record<string, unknown> = {
+    status: "VERIFYING",
+    createdAt: { $lte: cutoff },
+  };
+  if (userId) verifyingFilter.userId = userId;
+
+  const staleVerifying = await OrderModel.find(verifyingFilter)
+    .sort({ createdAt: 1 })
+    .limit(25)
+    .lean();
+
+  for (const ord of staleVerifying) {
+    if (isMerchantGatewayConfigured()) {
+      try {
+        const q = await queryGatewayPayIn(ord.orderNo);
+        if (q.orderState === "1" && q.verifiedSign) {
+          await verifyAndCreditOrderAtomic({
+            orderNo: ord.orderNo,
+            utr: q.businessNo,
+            actualPaidAmount: q.amount,
+          });
+          changed++;
+          continue;
+        }
+      } catch {
+        // Proceed to timeout rejection below
+      }
+    }
+    const rejected = await rejectOrderAtomic({
+      orderNo: ord.orderNo,
+      reason: `Payment verification timed out after ${expireMinutes} minutes.`,
+    });
+    if (rejected.ok) changed++;
+  }
+
+  return changed;
+}
+
+export function startOrderExpiryScheduler(): void {
+  if (orderExpiryTimer) return;
+  orderExpiryTimer = setInterval(() => {
+    void expireStalePendingOrders().catch(() => {});
+  }, 5 * 60_000);
+  orderExpiryTimer.unref();
+}
+
+export function stopOrderExpiryScheduler(): void {
+  if (orderExpiryTimer) {
+    clearInterval(orderExpiryTimer);
+    orderExpiryTimer = null;
+  }
 }

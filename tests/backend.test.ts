@@ -583,11 +583,18 @@ test("4. Security headers, rate-limit headers, auth guard, and gateway HMAC chec
     );
     assert.equal(unauthSync.status, 401);
 
-    const badNotify = await requestHttp(server, "POST", "/api/gateway/payin-notify", {
-      code: 0,
-      data: { orderNo: "ZK1", orderState: "1", sign: "deadbeef" },
-    });
+    const badNotify = await requestHttp(
+      server,
+      "POST",
+      "/api/gateway/payin-notify",
+      {
+        code: 0,
+        data: { orderNo: "ZK1", orderState: "1", sign: "deadbeef" },
+      },
+      { "x-forwarded-for": "203.0.113.99" } // even a banned IP reaches gateway signature guard, not IP ban
+    );
     assert.equal(badNotify.status, 401);
+    assert.equal(env.gateway.orderExpireMinutes, 30);
   } finally {
     server.close();
   }

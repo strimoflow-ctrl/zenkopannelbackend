@@ -19,6 +19,10 @@ import { withdrawalsRouter } from "./routes/withdrawals";
 import { gatewayRouter } from "./routes/gateway";
 import { telegramRouter } from "./routes/telegram";
 import { startTelegramBot, stopTelegramBot } from "./bot/telegramBot";
+import {
+  startOrderExpiryScheduler,
+  stopOrderExpiryScheduler,
+} from "./services/settlementService";
 import { UserModel } from "./models/User";
 import { BotConfigModel } from "./models/BotConfig";
 import { BannedIpModel } from "./models/BannedIp";
@@ -191,6 +195,7 @@ async function startServer() {
   const server = app.listen(env.port, () => {
     console.log(`[Zenko Backend] Listening on port ${env.port} (${env.nodeEnv})`);
     startKeepAliveScheduler();
+    startOrderExpiryScheduler();
     void startTelegramBot().catch((err) => {
       console.error("[Zenko TelegramBot] Startup error:", err);
     });
@@ -199,6 +204,7 @@ async function startServer() {
   const shutdown = async () => {
     console.log("[Zenko Backend] Graceful shutdown...");
     stopKeepAliveScheduler();
+    stopOrderExpiryScheduler();
     await stopTelegramBot();
     server.close(async () => {
       await mongoose.disconnect();

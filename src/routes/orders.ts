@@ -9,6 +9,7 @@ import { orderCreateLimiter } from "../middleware/security";
 import { OrderModel, type IOrder } from "../models/Order";
 import {
   calculateFixedCommission,
+  expireStalePendingOrders,
   rejectOrderAtomic,
   verifyAndCreditOrderAtomic,
 } from "../services/settlementService";
@@ -75,12 +76,23 @@ ordersRouter.use(requireUserAuth);
 
 ordersRouter.get("/", async (req: AuthenticatedRequest, res) => {
   const uid = req.user!.uid;
-  const cached = ordersCache.get(uid);
-  if (cached) {
+  const expireCutoffMs = Date.now() - env.gateway.orderExpireMinutes * 60_000;
+  const cached = ordersCache.get(uid) as Array<{ status?: string; createdAt?: string | Date }> | undefined;
+  const hasExpiredCachedItem = Boolean(
+    cached?.some(
+      (o) =>
+        (o.status === "PENDING" || o.status === "VERIFYING") &&
+        o.createdAt &&
+        new Date(o.createdAt).getTime() <= expireCutoffMs
+    )
+  );
+
+  if (cached && !hasExpiredCachedItem) {
     res.json({ success: true, code: 200, data: cached });
     return;
   }
 
+  await expireStalePendingOrders(uid);
   const list = await OrderModel.find({ userId: uid })
     .sort({ createdAt: -1 })
     .limit(100)
@@ -119,6 +131,8 @@ ordersRouter.post("/", orderCreateLimiter, async (req: AuthenticatedRequest, res
   }
 
   const uid = req.user!.uid;
+  await expireStalePendingOrders(uid);
+
   const pendingCount = await OrderModel.countDocuments({
     userId: uid,
     status: "PENDING",
@@ -236,6 +250,17 @@ ordersRouter.post(
       return;
     }
 
+    const expireCutoffMs = Date.now() - env.gateway.orderExpireMinutes * 60_000;
+    if (order.createdAt.getTime() <= expireCutoffMs) {
+      await expireStalePendingOrders(uid);
+      res.status(400).json({
+        success: false,
+        code: 400,
+        error: `This order expired after ${env.gateway.orderExpireMinutes} minutes. Please create a new order.`,
+      });
+      return;
+    }
+
     // Global UTR duplicate check across ALL users before uploading to R2
     const dupUtr = await OrderModel.findOne({ utr }).lean();
     if (dupUtr) {
@@ -273,6 +298,7 @@ ordersRouter.post(
     const fileToken = `${Date.now()}_${crypto.randomBytes(6).toString("hex")}.${ext}`;
     const objectKey = `${env.r2.keyPrefix}/${uid}/${order._id}_${fileToken}`;
 
+    let storedToR2 = false;
     if (isR2Configured()) {
       try {
         await uploadBufferToR2({
@@ -281,15 +307,13 @@ ordersRouter.post(
           contentType: req.file.mimetype,
         });
         order.screenshotKey = objectKey;
+        storedToR2 = true;
       } catch {
-        res.status(503).json({
-          success: false,
-          code: 503,
-          error: "Unable to upload payment screenshot right now. Please try again.",
-        });
-        return;
+        // Fallback cleanly to local disk + RAM cache so R2 issues never block paying users from submitting UTR
+        storedToR2 = false;
       }
-    } else {
+    }
+    if (!storedToR2) {
       const localDir = path.resolve(process.cwd(), "uploads", "proofs");
       fs.mkdirSync(localDir, { recursive: true });
       const fileName = `proof_${order._id}_${fileToken}`;
@@ -321,10 +345,11 @@ ordersRouter.post(
 );
 
 const orderSyncThrottle = new Map<string, number>();
+const orderUtrResubmitThrottle = new Map<string, number>();
 
 /**
- * Active order status sync: queries Merchant Gateway `/api/payIn/query` (max once per 3s/order)
- * so UI polling confirms payment even if webhook delivery lags.
+ * Active order status sync: queries Merchant Gateway `/api/payIn/query` (max once per 3s/order),
+ * retries `chargeUtr` for delayed bank UTRs, and auto-expires stale 30-min orders cleanly.
  */
 ordersRouter.post("/:id/sync-status", async (req: AuthenticatedRequest, res) => {
   const uid = req.user!.uid;
@@ -335,13 +360,14 @@ ordersRouter.post("/:id/sync-status", async (req: AuthenticatedRequest, res) => 
   }
 
   const now = Date.now();
-  const lastHit = orderSyncThrottle.get(String(order._id)) ?? 0;
+  const orderIdStr = String(order._id);
+  const lastHit = orderSyncThrottle.get(orderIdStr) ?? 0;
   if (
     (order.status === "PENDING" || order.status === "VERIFYING") &&
     isMerchantGatewayConfigured() &&
     now - lastHit >= 3000
   ) {
-    orderSyncThrottle.set(String(order._id), now);
+    orderSyncThrottle.set(orderIdStr, now);
     if (orderSyncThrottle.size > 5000) orderSyncThrottle.clear();
 
     try {
@@ -357,10 +383,29 @@ ordersRouter.post("/:id/sync-status", async (req: AuthenticatedRequest, res) => 
           orderNo: order.orderNo,
           reason: "Payment failed or expired at gateway",
         });
+      } else if (
+        order.status === "VERIFYING" &&
+        order.utr &&
+        now - order.createdAt.getTime() <= 5 * 60_000
+      ) {
+        const lastResubmit = orderUtrResubmitThrottle.get(orderIdStr) ?? 0;
+        if (now - lastResubmit >= 10_000) {
+          orderUtrResubmitThrottle.set(orderIdStr, now);
+          if (orderUtrResubmitThrottle.size > 5000) orderUtrResubmitThrottle.clear();
+          void submitGatewayUtr({ orderNo: order.orderNo, utr: order.utr }).catch(() => {});
+        }
       }
     } catch {
       // Transient gateway timeout does not fail status lookup
     }
+  }
+
+  // Enforce 30-min auto-expiry if still unpaid after gateway check
+  if (
+    now - order.createdAt.getTime() >=
+    env.gateway.orderExpireMinutes * 60_000
+  ) {
+    await expireStalePendingOrders(uid);
   }
 
   const latest = await OrderModel.findOne({ _id: req.params.id, userId: uid }).lean();
