@@ -7,7 +7,18 @@ import { env, round2 } from "../config/env";
 import { AuthenticatedRequest, requireUserAuth } from "../middleware/auth";
 import { orderCreateLimiter } from "../middleware/security";
 import { OrderModel, type IOrder } from "../models/Order";
-import { calculateFixedCommission } from "../services/settlementService";
+import {
+  calculateFixedCommission,
+  rejectOrderAtomic,
+  verifyAndCreditOrderAtomic,
+} from "../services/settlementService";
+import {
+  checkGatewayUtr,
+  createGatewayPayInOrder,
+  isMerchantGatewayConfigured,
+  queryGatewayPayIn,
+  submitGatewayUtr,
+} from "../services/merchantGateway";
 import {
   getObjectFromR2,
   isR2Configured,
@@ -124,19 +135,40 @@ ordersRouter.post("/", orderCreateLimiter, async (req: AuthenticatedRequest, res
   const payAmount = round2(rawAmt);
   const { commissionPercent, commissionAmount, totalWalletCredit } =
     calculateFixedCommission(payAmount);
-  const orderNo = `ZK-${assetType}-${Date.now().toString().slice(-6)}${crypto
+  // Alphanumeric 22-char orderNo fits Merchant Gateway String(10,35) rule
+  const orderNo = `ZK${assetType}${Date.now()}${crypto
     .randomBytes(2)
     .toString("hex")
     .toUpperCase()}`;
 
   const telemetry = extractDeviceTelemetry(req);
-  const upiId = env.gateway.fallbackUpiId;
-  const qrData =
+  let upiId = env.gateway.fallbackUpiId;
+  let qrData =
     assetType === "INR"
       ? `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(
           env.gateway.fallbackUpiName
         )}&am=${payAmount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(orderNo)}`
       : env.gateway.usdtAddress;
+  let gatewayCodeUrl: string | null = null;
+
+  if (assetType === "INR" && isMerchantGatewayConfigured()) {
+    try {
+      const liveGw = await createGatewayPayInOrder({
+        orderNo,
+        payAmount,
+      });
+      upiId = liveGw.upiId;
+      qrData = liveGw.qrData;
+      gatewayCodeUrl = liveGw.codeUrl;
+    } catch {
+      res.status(503).json({
+        success: false,
+        code: 503,
+        error: "Payment channel is temporarily busy. Please try again in a moment.",
+      });
+      return;
+    }
+  }
 
   const order = await OrderModel.create({
     orderNo,
@@ -148,6 +180,7 @@ ordersRouter.post("/", orderCreateLimiter, async (req: AuthenticatedRequest, res
     totalWalletCredit,
     gatewayUpiId: upiId,
     gatewayQrData: qrData,
+    gatewayCodeUrl,
     usdtAddress: env.gateway.usdtAddress,
     usdtNetwork: env.gateway.usdtNetwork,
     status: "PENDING",
@@ -156,7 +189,10 @@ ordersRouter.post("/", orderCreateLimiter, async (req: AuthenticatedRequest, res
   });
 
   invalidateUserCaches(uid);
-  res.status(201).json({ success: true, code: 201, data: order });
+  const safeOrder = order.toObject();
+  delete safeOrder.gatewayCodeUrl;
+  delete safeOrder.screenshotKey;
+  res.status(201).json({ success: true, code: 201, data: safeOrder });
 });
 
 ordersRouter.post(
@@ -211,6 +247,28 @@ ordersRouter.post(
       return;
     }
 
+    // Verify with live gateway if UTR is already bound to another merchant order
+    if (isMerchantGatewayConfigured()) {
+      try {
+        const utrCheck = await checkGatewayUtr(utr);
+        if (
+          utrCheck.ok &&
+          utrCheck.bound &&
+          utrCheck.bindOrderNo &&
+          utrCheck.bindOrderNo !== order.orderNo
+        ) {
+          res.status(409).json({
+            success: false,
+            code: 409,
+            error: "This UTR is already linked to another payment.",
+          });
+          return;
+        }
+      } catch {
+        // Proceed cleanly and let submitGatewayUtr + webhook verify
+      }
+    }
+
     const ext = req.file.mimetype === "image/png" ? "png" : req.file.mimetype === "image/webp" ? "webp" : "jpg";
     const fileToken = `${Date.now()}_${crypto.randomBytes(6).toString("hex")}.${ext}`;
     const objectKey = `${env.r2.keyPrefix}/${uid}/${order._id}_${fileToken}`;
@@ -245,6 +303,10 @@ ordersRouter.post(
     order.status = "VERIFYING";
     await order.save();
 
+    if (isMerchantGatewayConfigured()) {
+      void submitGatewayUtr({ orderNo: order.orderNo, utr }).catch(() => {});
+    }
+
     proofImageCache.set(String(order._id), {
       buffer: req.file.buffer,
       contentType: req.file.mimetype,
@@ -253,9 +315,57 @@ ordersRouter.post(
 
     const safeOrder = order.toObject();
     delete safeOrder.screenshotKey;
+    delete safeOrder.gatewayCodeUrl;
     res.json({ success: true, code: 200, data: safeOrder });
   }
 );
+
+const orderSyncThrottle = new Map<string, number>();
+
+/**
+ * Active order status sync: queries Merchant Gateway `/api/payIn/query` (max once per 3s/order)
+ * so UI polling confirms payment even if webhook delivery lags.
+ */
+ordersRouter.post("/:id/sync-status", async (req: AuthenticatedRequest, res) => {
+  const uid = req.user!.uid;
+  const order = await OrderModel.findOne({ _id: req.params.id, userId: uid });
+  if (!order) {
+    res.status(404).json({ success: false, code: 404, error: "Order not found." });
+    return;
+  }
+
+  const now = Date.now();
+  const lastHit = orderSyncThrottle.get(String(order._id)) ?? 0;
+  if (
+    (order.status === "PENDING" || order.status === "VERIFYING") &&
+    isMerchantGatewayConfigured() &&
+    now - lastHit >= 3000
+  ) {
+    orderSyncThrottle.set(String(order._id), now);
+    if (orderSyncThrottle.size > 5000) orderSyncThrottle.clear();
+
+    try {
+      const q = await queryGatewayPayIn(order.orderNo);
+      if (q.orderState === "1" && q.verifiedSign) {
+        await verifyAndCreditOrderAtomic({
+          orderNo: order.orderNo,
+          utr: q.businessNo,
+          actualPaidAmount: q.amount,
+        });
+      } else if (q.orderState === "2" || q.orderState === "4") {
+        await rejectOrderAtomic({
+          orderNo: order.orderNo,
+          reason: "Payment failed or expired at gateway",
+        });
+      }
+    } catch {
+      // Transient gateway timeout does not fail status lookup
+    }
+  }
+
+  const latest = await OrderModel.findOne({ _id: req.params.id, userId: uid }).lean();
+  res.json({ success: true, code: 200, data: latest });
+});
 
 /**
  * Private authenticated screenshot viewer:

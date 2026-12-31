@@ -45,10 +45,12 @@ export function calculateFixedCommission(payAmount: number): {
 /**
  * Atomically verifies an order and credits Principal + 10% Commission to user's wallet.
  * Idempotent: if already VERIFIED, returns early without double crediting.
+ * Supports gateway `realAmount` as source of truth when actual paid amount differs.
  */
 export async function verifyAndCreditOrderAtomic(params: {
   orderNo: string;
   utr?: string;
+  actualPaidAmount?: number;
 }): Promise<{ ok: boolean; alreadyVerified?: boolean; error?: string }> {
   const initialOrder = await OrderModel.findOne({ orderNo: params.orderNo });
   if (!initialOrder) {
@@ -67,6 +69,21 @@ export async function verifyAndCreditOrderAtomic(params: {
 
     const user = await UserModel.findOne({ uid: order.userId });
     if (!user) return { ok: false, error: "User not found" };
+
+    // Use gateway realAmount as source of truth if provided & positive
+    const paidAmount =
+      typeof params.actualPaidAmount === "number" &&
+      Number.isFinite(params.actualPaidAmount) &&
+      params.actualPaidAmount > 0
+        ? round2(params.actualPaidAmount)
+        : order.payAmount;
+
+    if (paidAmount !== order.payAmount) {
+      const recalculated = calculateFixedCommission(paidAmount);
+      order.payAmount = paidAmount;
+      order.commissionAmount = recalculated.commissionAmount;
+      order.totalWalletCredit = recalculated.totalWalletCredit;
+    }
 
     const balBefore = user.walletBalance;
     const balAfterPrincipal = round2(balBefore + order.payAmount);
@@ -106,6 +123,26 @@ export async function verifyAndCreditOrderAtomic(params: {
 
     invalidateUserCaches(user.uid);
     return { ok: true, alreadyVerified: false };
+  });
+}
+
+export async function rejectOrderAtomic(params: {
+  orderNo: string;
+  reason?: string;
+}): Promise<{ ok: boolean }> {
+  const initialOrder = await OrderModel.findOne({ orderNo: params.orderNo });
+  if (!initialOrder) return { ok: false };
+
+  return withUserLock(initialOrder.userId, async () => {
+    const order = await OrderModel.findOne({ orderNo: params.orderNo });
+    if (!order || order.status === "VERIFIED" || order.status === "REJECTED") {
+      return { ok: false };
+    }
+    order.status = "REJECTED";
+    order.rejectionReason = params.reason || "Payment failed or closed by gateway";
+    await order.save();
+    invalidateUserCaches(order.userId);
+    return { ok: true };
   });
 }
 

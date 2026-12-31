@@ -29,6 +29,11 @@ import { signR2Request } from "../src/services/r2Storage";
 import { TtlCache } from "../src/utils/cache";
 import { calculateFixedCommission } from "../src/services/settlementService";
 import { computeGatewayHmac } from "../src/routes/gateway";
+import {
+  parseCashierPayload,
+  signMerchantParams,
+  verifyMerchantCallbackSign,
+} from "../src/services/merchantGateway";
 import { env } from "../src/config/env";
 
 function requestHttp(
@@ -492,6 +497,69 @@ test("4. Security headers, rate-limit headers, auth guard, and gateway HMAC chec
     assert.equal(summary.pendingStartsToday, 2);
     assert.equal(summary.pendingDownloadsToday, 1);
     resetTelegramGuardForTests();
+
+    // Merchant Gateway MD5 signing (matches Section 1.2 doc vector), dynamic callback verification, & cashier HTML extractor
+    const docParams = {
+      merchNo: "only",
+      orderNo: "123456",
+      amount: "100.00",
+      currency: "INR",
+      emptyField: "",
+      nullField: null,
+      sign: "ignored",
+    };
+    const expectedSource = "amount=100.00&currency=INR&merchNo=only&orderNo=123456";
+    const expectedMd5 = crypto
+      .createHash("md5")
+      .update(`${expectedSource}my_test_api_key`, "utf8")
+      .digest("hex");
+    assert.equal(signMerchantParams(docParams, "my_test_api_key"), expectedMd5);
+
+    const callbackPayload = {
+      realAmount: "108.00",
+      amount: "108.00",
+      totalFee: "4.00",
+      businessNo: "9999999",
+      orderNo: "ZKINR1234567890",
+      merchNo: "only",
+      orderState: "1",
+      extraDynamicField: "ok",
+    } as Record<string, unknown>;
+    callbackPayload.sign = signMerchantParams(callbackPayload, "my_test_api_key");
+    assert.equal(verifyMerchantCallbackSign(callbackPayload, "my_test_api_key"), true);
+    assert.equal(
+      verifyMerchantCallbackSign({ ...callbackPayload, realAmount: "999.00" }, "my_test_api_key"),
+      false
+    );
+
+    // Cashier HTML (like Image 2) extracts exact UPI ID & canonical upi://pay QR
+    const sampleCashierHtml = `
+      <html><body>
+        <div>Amount Payable ₹108.00</div>
+        <a href="paytmmp://pay?pa=7848900240@mbkns&amp;pn=Merchant&amp;am=108.00&amp;cu=INR&amp;tn=ZK108">Paytm</a>
+        <div>UPI: 7848900240@mbkns</div>
+      </body></html>
+    `;
+    const extracted = parseCashierPayload(sampleCashierHtml, "ZKINR108", 108);
+    assert.ok(extracted);
+    assert.equal(extracted.upiId, "7848900240@mbkns");
+    assert.ok(extracted.qrData.startsWith("upi://pay?"));
+    assert.ok(extracted.qrData.includes("pa=7848900240%40mbkns"));
+
+    // Unauthenticated sync-status & invalid payin-notify rejected
+    const unauthSync = await requestHttp(
+      server,
+      "POST",
+      "/api/orders/650000000000000000000001/sync-status",
+      {}
+    );
+    assert.equal(unauthSync.status, 401);
+
+    const badNotify = await requestHttp(server, "POST", "/api/gateway/payin-notify", {
+      code: 0,
+      data: { orderNo: "ZK1", orderState: "1", sign: "deadbeef" },
+    });
+    assert.equal(badNotify.status, 401);
   } finally {
     server.close();
   }

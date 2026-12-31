@@ -1,7 +1,14 @@
 import { Router } from "express";
 import crypto from "node:crypto";
 import { env } from "../config/env";
-import { verifyAndCreditOrderAtomic } from "../services/settlementService";
+import {
+  isMerchantGatewayConfigured,
+  verifyMerchantCallbackSign,
+} from "../services/merchantGateway";
+import {
+  rejectOrderAtomic,
+  verifyAndCreditOrderAtomic,
+} from "../services/settlementService";
 
 export const gatewayRouter = Router();
 
@@ -17,12 +24,91 @@ function verifyHmacConstantTime(incoming: string, expected: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
+async function handleMerchantPayInNotify(data: Record<string, unknown>): Promise<void> {
+  const orderNo = String(data.orderNo || "").trim();
+  const orderState = String(data.orderState ?? "").trim();
+  const businessNo = String(data.businessNo || "").trim();
+  const rawPaid = data.realAmount ?? data.amount;
+  const actualPaidAmount = rawPaid !== undefined ? Number(rawPaid) : undefined;
+
+  if (!orderNo) return;
+
+  // orderState: 1 = Success, 2 = Failed, 4 = Closed
+  if (orderState === "1") {
+    await verifyAndCreditOrderAtomic({
+      orderNo,
+      utr: businessNo || undefined,
+      actualPaidAmount:
+        typeof actualPaidAmount === "number" && Number.isFinite(actualPaidAmount)
+          ? actualPaidAmount
+          : undefined,
+    });
+  } else if (orderState === "2" || orderState === "4") {
+    await rejectOrderAtomic({
+      orderNo,
+      reason: String(data.msg || "Payment failed or closed by gateway"),
+    });
+  }
+}
+
+/**
+ * POST /api/gateway/payin-notify
+ * Official Pay-In Async Notification URL to configure in Merchant Developer Console.
+ * Verifies dynamic sorted MD5(data_without_sign + api_key), uses realAmount as truth,
+ * atomically credits Principal + 10% Commission, and responds with plain string "ok".
+ */
+gatewayRouter.post("/payin-notify", async (req, res) => {
+  const body = req.body as Record<string, unknown> | undefined;
+  const data =
+    body && typeof body.data === "object" && body.data !== null
+      ? (body.data as Record<string, unknown>)
+      : (body as Record<string, unknown> | undefined);
+
+  if (!data || !isMerchantGatewayConfigured()) {
+    res.status(401).type("text/plain").send("invalid signature");
+    return;
+  }
+
+  if (data.merchNo && String(data.merchNo) !== env.gateway.merchNo) {
+    res.status(401).type("text/plain").send("invalid merchant");
+    return;
+  }
+
+  if (!verifyMerchantCallbackSign(data)) {
+    res.status(401).type("text/plain").send("invalid signature");
+    return;
+  }
+
+  await handleMerchantPayInNotify(data);
+  res.status(200).type("text/plain").send("ok");
+});
+
 /**
  * POST /api/gateway/webhook
- * Signed callback from Payment Gateway.
- * Verifies HMAC-SHA256 signature and atomically credits Principal + 10% Commission.
+ * Supports both Merchant MD5 data callbacks AND HMAC-SHA256 gateway webhooks.
  */
 gatewayRouter.post("/webhook", async (req, res) => {
+  const body = req.body as Record<string, unknown> | undefined;
+  const dataObj =
+    body && typeof body.data === "object" && body.data !== null
+      ? (body.data as Record<string, unknown>)
+      : null;
+
+  // If payload carries merchant MD5 `data.sign`, verify with Merchant API Key
+  if (dataObj && typeof dataObj.sign === "string" && isMerchantGatewayConfigured()) {
+    if (dataObj.merchNo && String(dataObj.merchNo) !== env.gateway.merchNo) {
+      res.status(401).type("text/plain").send("invalid merchant");
+      return;
+    }
+    if (!verifyMerchantCallbackSign(dataObj)) {
+      res.status(401).type("text/plain").send("invalid signature");
+      return;
+    }
+    await handleMerchantPayInNotify(dataObj);
+    res.status(200).type("text/plain").send("ok");
+    return;
+  }
+
   const sigHeader = String(req.headers["x-gateway-signature"] || "").trim();
   const payloadStr = JSON.stringify(req.body ?? {});
   const expectedSig = computeGatewayHmac(payloadStr, env.gatewayWebhookSecret);

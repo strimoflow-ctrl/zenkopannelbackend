@@ -11,6 +11,7 @@ export interface IOrder extends Document {
   gatewayUpiId: string;
   gatewayQrData: string;
   gatewayOrderId?: string | null;
+  gatewayCodeUrl?: string | null;
   usdtAddress: string;
   usdtNetwork: string;
   utr?: string | null;
@@ -36,6 +37,7 @@ const orderSchema = new Schema<IOrder>(
     gatewayUpiId: { type: String, required: true },
     gatewayQrData: { type: String, required: true },
     gatewayOrderId: { type: String, default: null },
+    gatewayCodeUrl: { type: String, default: null, select: false },
     usdtAddress: { type: String, default: "" },
     usdtNetwork: { type: String, default: "TRC20" },
     utr: { type: String, default: undefined },
