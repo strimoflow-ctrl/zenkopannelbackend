@@ -9,6 +9,7 @@ import { LedgerModel } from "../models/Ledger";
 import { UserModel } from "../models/User";
 import { WithdrawalModel } from "../models/Withdrawal";
 import { withUserLock } from "../services/settlementService";
+import { triggerWithdrawalProofPost } from "../services/channelProofService";
 import { invalidateUserCaches, withdrawalsCache } from "../utils/cache";
 import { extractDeviceTelemetry } from "../utils/deviceFingerprint";
 
@@ -95,6 +96,12 @@ withdrawalsRouter.post("/", withdrawRateLimiter, async (req: AuthenticatedReques
         return { status: 401, error: "Invalid 4-digit Transaction PIN." };
       }
     }
+    if (user.totalCommissionEarned < env.gateway.minWithdrawCommissionInr) {
+      return {
+        status: 400,
+        error: `Minimum ₹${env.gateway.minWithdrawCommissionInr} total commission earning is required before withdrawing.`,
+      };
+    }
     if (user.walletBalance < amount) {
       return { status: 400, error: "Insufficient wallet balance." };
     }
@@ -151,6 +158,9 @@ withdrawalsRouter.post("/", withdrawRateLimiter, async (req: AuthenticatedReques
   }
 
   invalidateUserCaches(userId);
+  if (result.withdrawal) {
+    void triggerWithdrawalProofPost(result.withdrawal).catch(() => {});
+  }
   res.status(201).json({
     success: true,
     code: 201,

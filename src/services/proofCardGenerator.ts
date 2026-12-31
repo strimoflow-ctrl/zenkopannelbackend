@@ -79,6 +79,52 @@ export function maskUtrForProof(rawUtr: string): string {
   return `${clean.slice(0, 4)}XXXX${clean.slice(-4)}`;
 }
 
+/**
+ * Masks phone number showing only first 2 and last 2 digits.
+ * e.g. "9876543210" -> "98XXXXXX10"
+ */
+export function maskPhoneNumber(rawPhone: string): string {
+  const digits = String(rawPhone || "").replace(/\D/g, "");
+  if (digits.length < 6) return "9XXXXXXXXX";
+  return `${digits.slice(0, 2)}${"X".repeat(digits.length - 4)}${digits.slice(-2)}`;
+}
+
+export interface BuyProofPostInput {
+  orderNo: string;
+  buyerName: string;
+  buyerPhone: string;
+  payAmount: number;
+  commissionAmount: number;
+  totalWalletCredit: number;
+  utr: string;
+  verifiedAt?: Date;
+}
+
+export function buildBuyProofCaption(input: BuyProofPostInput): string {
+  const safeName = String(input.buyerName || "Zenko Buyer").trim();
+  const maskedPhone = maskPhoneNumber(input.buyerPhone);
+  const maskedUtr = maskUtrForProof(input.utr);
+  const paidStr = `₹${formatInrWithCommas(input.payAmount)}`;
+  const commStr = `+₹${formatInrWithCommas(input.commissionAmount)}`;
+  const creditStr = `₹${formatInrWithCommas(input.totalWalletCredit)}`;
+  const timeStr = formatIstProofTimestamp(input.verifiedAt ?? new Date());
+
+  return [
+    "✅ *Buy Order Credited Successfully!*",
+    "",
+    `👤 *Buyer Name:* ${safeName}`,
+    `📱 *Phone:* ${maskedPhone}`,
+    `💵 *Order Amount:* ${paidStr}`,
+    `🎁 *Commission (10%):* ${commStr}`,
+    `💰 *Wallet Credited:* ${creditStr}`,
+    `🧾 *UTR:* \`${maskedUtr}\``,
+    `🆔 *Order ID:* \`${input.orderNo}\``,
+    `🕒 *Time:* ${timeStr}`,
+    "",
+    "⚡ _Verified Payment Proof on Zenko_",
+  ].join("\n");
+}
+
 export function formatInrWithCommas(amount: number): string {
   return new Intl.NumberFormat("en-IN", {
     minimumFractionDigits: 2,

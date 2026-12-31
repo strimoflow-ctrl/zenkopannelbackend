@@ -25,6 +25,7 @@ import {
   isR2Configured,
   uploadBufferToR2,
 } from "../services/r2Storage";
+import { hasValidImageMagicBytes } from "../services/channelProofService";
 import {
   configCache,
   invalidateUserCaches,
@@ -229,6 +230,16 @@ ordersRouter.post(
         success: false,
         code: 400,
         error: "Payment proof screenshot image is required.",
+      });
+      return;
+    }
+
+    const detectedMime = hasValidImageMagicBytes(req.file.buffer);
+    if (!detectedMime) {
+      res.status(400).json({
+        success: false,
+        code: 400,
+        error: "Invalid image file. Upload a genuine JPG, PNG, or WEBP screenshot.",
       });
       return;
     }

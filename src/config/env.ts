@@ -60,6 +60,7 @@ export const env = {
     maxOrderInr: Number(process.env.MAX_ORDER_INR ?? 100000),
     minWithdrawInr: Number(process.env.MIN_WITHDRAW_INR ?? 100),
     maxWithdrawInr: Number(process.env.MAX_WITHDRAW_INR ?? 50000),
+    minWithdrawCommissionInr: Number(process.env.MIN_WITHDRAW_COMMISSION_INR ?? 200),
     maxPendingOrders: Math.max(1, Number(process.env.MAX_PENDING_ORDERS || 5)),
     maxPendingWithdrawals: Math.max(1, Number(process.env.MAX_PENDING_WITHDRAWALS || 3)),
     maxBanksPerUser: Math.max(1, Number(process.env.MAX_BANKS_PER_USER || 5)),
@@ -97,6 +98,14 @@ export const env = {
       Number(process.env.TG_ANALYTICS_FLUSH_MINUTES || 20)
     ),
     spamBlockHours: Math.max(1, Number(process.env.TG_SPAM_BLOCK_HOURS || 24)),
+    channelMinGapSeconds: Math.max(
+      3,
+      Number(process.env.TG_CHANNEL_MIN_GAP_SECONDS || 10)
+    ),
+    channelMaxPerHour: Math.max(
+      5,
+      Number(process.env.TG_CHANNEL_MAX_PER_HOUR || 30)
+    ),
   },
 
   r2: {

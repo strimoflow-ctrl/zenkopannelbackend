@@ -6,6 +6,7 @@ import {
   type ITelegramBotDailyStat,
 } from "../models/TelegramAnalytics";
 import {
+  buildBuyProofCaption,
   buildWithdrawalProofCaption,
   renderWithdrawalProofPng,
   type PayoutProofCardInput,
@@ -152,6 +153,7 @@ export async function sendTelegramPhotoBuffer(params: {
   chatId: string | number;
   photoBuffer: Buffer;
   filename: string;
+  contentType?: string;
   caption?: string;
   parseMode?: "Markdown" | "HTML";
   replyMarkup?: Record<string, unknown>;
@@ -161,7 +163,9 @@ export async function sendTelegramPhotoBuffer(params: {
   form.append("chat_id", String(params.chatId));
   form.append(
     "photo",
-    new Blob([new Uint8Array(params.photoBuffer)], { type: "image/png" }),
+    new Blob([new Uint8Array(params.photoBuffer)], {
+      type: params.contentType || "image/png",
+    }),
     params.filename
   );
   if (params.caption) form.append("caption", params.caption);
@@ -453,7 +457,8 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
       cmd === "/botstatus" ||
       cmd === "/admin" ||
       cmd === "/unblock" ||
-      cmd === "/testproof"
+      cmd === "/testproof" ||
+      cmd === "/testbuyproof"
     ) {
       if (!isTelegramAdmin(senderId)) {
         if (senderId) {
@@ -538,6 +543,54 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
         return;
       }
 
+      if (cmd === "/testbuyproof") {
+        const sampleImg = renderWithdrawalProofPng({
+          withdrawNo: `ZKINR${Date.now().toString().slice(-6)}`,
+          amount: 1000,
+          accountHolder: "AARAV VERMA",
+          bankName: "SBI UPI",
+          accountNumber: "9876543210",
+          ifscCode: "SBIN0001234",
+          bankUtr: "636319847210",
+          settledAt: new Date(),
+        });
+        const caption = buildBuyProofCaption({
+          orderNo: `ZKINR${Date.now().toString().slice(-6)}`,
+          buyerName: "Aarav Verma",
+          buyerPhone: "9876543210",
+          payAmount: 1000,
+          commissionAmount: 100,
+          totalWalletCredit: 1100,
+          utr: "636319847210",
+          verifiedAt: new Date(),
+        });
+        const sent = await sendTelegramPhotoBuffer({
+          chatId: env.telegram.proofsChatId,
+          photoBuffer: sampleImg,
+          filename: "sample_buy_proof.png",
+          contentType: "image/png",
+          caption,
+          parseMode: "Markdown",
+          replyMarkup: {
+            inline_keyboard: [
+              [
+                {
+                  text: "📲 Download Zenko App",
+                  url: `https://t.me/${env.telegram.botUsername}?start=buy_proof`,
+                },
+              ],
+            ],
+          },
+        });
+        await callTelegramApi("sendMessage", {
+          chat_id: chatId,
+          text: sent?.message_id
+            ? `✅ Sample Buy Proof posted to ${env.telegram.proofsChatId} (msg #${sent.message_id}).`
+            : "⚠️ Channel posting is not configured.",
+        });
+        return;
+      }
+
       if (cmd === "/botstatus" || cmd === "/admin") {
         const media = await syncBotMediaFromDb();
         const ramSummary = getTelegramGuardSummary();
@@ -567,7 +620,8 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
             "*Admin Commands:*",
             "• `/setaudio` — Update welcome Audio/Voice",
             "• `/setapk` — Update official APK build",
-            "• `/testproof` — Post sample proof to channel",
+            "• `/testproof` — Post sample sell proof to channel",
+            "• `/testbuyproof` — Post sample buy proof to channel",
             "• `/unblock <userId>` — Remove 24h spam block",
             "• `/cancel` — Cancel pending upload",
           ].join("\n"),

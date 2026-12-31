@@ -26,6 +26,8 @@ export interface IOrder extends Document {
   deviceId: string;
   verifiedAt?: Date | null;
   rejectedAt?: Date | null;
+  proofPostedAt?: Date | null;
+  proofChannelMsgId?: number | null;
   createdAt: Date;
 }
 
@@ -66,6 +68,8 @@ const orderSchema = new Schema<IOrder>(
     deviceId: { type: String, default: "" },
     verifiedAt: { type: Date, default: null },
     rejectedAt: { type: Date, default: null },
+    proofPostedAt: { type: Date, default: null },
+    proofChannelMsgId: { type: Number, default: null },
   },
   { timestamps: true }
 );

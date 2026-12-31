@@ -37,13 +37,20 @@ import {
   verifyMerchantCallbackSign,
 } from "../src/services/merchantGateway";
 import {
+  buildBuyProofCaption,
   buildWithdrawalProofCaption,
   maskAccountForProof,
   maskHolderName,
   maskIfscForProof,
+  maskPhoneNumber,
   maskUtrForProof,
   renderWithdrawalProofPng,
 } from "../src/services/proofCardGenerator";
+import {
+  canUserPostChannelProof,
+  hasValidImageMagicBytes,
+  resetChannelProofStateForTests,
+} from "../src/services/channelProofService";
 import { env } from "../src/config/env";
 
 function requestHttp(
@@ -628,6 +635,54 @@ test("4. Security headers, rate-limit headers, auth guard, and gateway HMAC chec
     assert.ok(proofCaption.includes("Ra*** Sh***a"));
     assert.ok(proofCaption.includes("XXXXXX7890"));
     assert.equal(proofCaption.includes("50100234567890"), false);
+
+    // Buy proof masking (clear name, XX-masked phone), magic-bytes guard & channel spam cooldowns
+    assert.equal(maskPhoneNumber("9876543210"), "98XXXXXX10");
+    const buyCaption = buildBuyProofCaption({
+      orderNo: "ZKINR849210",
+      buyerName: "Aarav Verma",
+      buyerPhone: "9876543210",
+      payAmount: 1000,
+      commissionAmount: 100,
+      totalWalletCredit: 1100,
+      utr: "636319847210",
+      verifiedAt: new Date(),
+    });
+    assert.ok(buyCaption.includes("Aarav Verma"));
+    assert.ok(buyCaption.includes("98XXXXXX10"));
+    assert.equal(buyCaption.includes("9876543210"), false);
+
+    assert.equal(hasValidImageMagicBytes(proofPng), "image/png");
+    assert.equal(
+      hasValidImageMagicBytes(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 1, 2, 3, 4, 5, 6, 7])),
+      "image/jpeg"
+    );
+    assert.equal(
+      hasValidImageMagicBytes(Buffer.from("<html>fake image</html>")),
+      null
+    );
+
+    resetChannelProofStateForTests();
+    const baseMs = 1_750_000_000_000;
+    assert.equal(
+      canUserPostChannelProof({ kind: "withdraw", userId: "usr_a", nowMs: baseMs }),
+      true
+    );
+    // Second withdrawal proof within 15m cooldown blocked
+    assert.equal(
+      canUserPostChannelProof({ kind: "withdraw", userId: "usr_a", nowMs: baseMs + 5000 }),
+      false
+    );
+    assert.equal(
+      canUserPostChannelProof({ kind: "buy", userId: "usr_a", nowMs: baseMs }),
+      true
+    );
+    // Second buy proof within 10m cooldown blocked
+    assert.equal(
+      canUserPostChannelProof({ kind: "buy", userId: "usr_a", nowMs: baseMs + 5000 }),
+      false
+    );
+    resetChannelProofStateForTests();
   } finally {
     server.close();
   }

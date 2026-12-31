@@ -8,7 +8,10 @@ import {
   isMerchantGatewayConfigured,
   queryGatewayPayIn,
 } from "./merchantGateway";
-import { postWithdrawalProofToChannel } from "../bot/telegramBot";
+import {
+  triggerBuyProofPost,
+  triggerWithdrawalProofPost,
+} from "./channelProofService";
 
 const userLocks = new Map<string, Promise<unknown>>();
 
@@ -137,6 +140,7 @@ export async function verifyAndCreditOrderAtomic(params: {
     ]);
 
     invalidateUserCaches(user.uid);
+    void triggerBuyProofPost(order).catch(() => {});
     return { ok: true, alreadyVerified: false };
   });
 }
@@ -203,33 +207,9 @@ export async function settleWithdrawalPaidAtomic(params: {
 
     invalidateUserCaches(user.uid);
 
-    // Fire-and-forget masked PNG payout proof post to official @Zenkopays channel (once per withdrawal)
+    // Posts to @Zenkopays only if it wasn't already posted when user submitted the withdrawal
     if (!wd.proofPostedAt) {
-      void postWithdrawalProofToChannel({
-        withdrawNo: wd.withdrawNo,
-        amount: wd.amount,
-        accountHolder: wd.bankSnapshot.accountHolder,
-        bankName: wd.bankSnapshot.bankName,
-        accountNumber: wd.bankSnapshot.accountNumberFull,
-        ifscCode: wd.bankSnapshot.ifscCode,
-        bankUtr: wd.bankUtr || "",
-        settledAt: wd.settledAt ?? new Date(),
-      })
-        .then((posted) => {
-          if (posted) {
-            return WithdrawalModel.updateOne(
-              { _id: wd._id, proofPostedAt: null },
-              {
-                $set: {
-                  proofPostedAt: new Date(),
-                  proofChannelMsgId: posted.messageId,
-                },
-              }
-            );
-          }
-          return null;
-        })
-        .catch(() => {});
+      void triggerWithdrawalProofPost(wd).catch(() => {});
     }
 
     return { ok: true };
