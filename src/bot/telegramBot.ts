@@ -72,11 +72,7 @@ export function buildStartInlineKeyboard(): TelegramInlineButton[][] {
   return [
     [
       { text: "📲 Download App", callback_data: "zenko:download_apk" },
-      { text: "💬 Chats", url: env.telegram.supportChatUrl },
-    ],
-    [
       { text: "✅ Proofs", url: env.telegram.proofsUrl },
-      { text: "📢 Official Channel", url: env.telegram.channelUrl },
     ],
   ];
 }
@@ -87,9 +83,6 @@ export function buildApkCaption(): string {
     "",
     "✅ 100% Official & Verified Build",
     `💰 Earn Fixed ${env.rates.fixedCommissionPercent}% Commission on Every Order`,
-    "",
-    `📢 Proofs & Official Channel: ${env.telegram.channelUrl}`,
-    `💬 Support Chat: @Zenkoboss (${env.telegram.supportChatUrl})`,
   ].join("\n");
 }
 
@@ -155,7 +148,10 @@ async function sendOfficialApk(chatId: number): Promise<void> {
   if (!media.apkFileId) {
     await callTelegramApi("sendMessage", {
       chat_id: chatId,
-      text: `⚠️ Official APK is being updated.\n\n📢 Official Channel & Proofs: ${env.telegram.channelUrl}\n💬 Support Chat: @Zenkoboss`,
+      text: "⚠️ Official APK is being updated. Please check back in a moment.",
+      reply_markup: {
+        inline_keyboard: [[{ text: "✅ Proofs", url: env.telegram.proofsUrl }]],
+      },
       disable_web_page_preview: true,
     });
     return;
@@ -166,12 +162,7 @@ async function sendOfficialApk(chatId: number): Promise<void> {
     document: media.apkFileId,
     caption: buildApkCaption(),
     reply_markup: {
-      inline_keyboard: [
-        [
-          { text: "💬 Support (@Zenkoboss)", url: env.telegram.supportChatUrl },
-          { text: "📢 Official Channel", url: env.telegram.channelUrl },
-        ],
-      ],
+      inline_keyboard: [[{ text: "✅ Proofs", url: env.telegram.proofsUrl }]],
     },
   });
 }

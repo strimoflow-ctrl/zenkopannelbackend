@@ -348,23 +348,19 @@ test("4. Security headers, rate-limit headers, auth guard, and gateway HMAC chec
       false
     );
 
-    // Telegram Bot 4-button audio menu & APK caption + webhook auth checks
+    // Telegram Bot 2-button menu (Download App + Proofs only) & clean APK caption + webhook auth checks
     const kb = buildStartInlineKeyboard();
     const allButtons = kb.flat();
-    assert.equal(allButtons.length, 4);
+    assert.equal(allButtons.length, 2);
     assert.equal(allButtons[0].text, "📲 Download App");
     assert.equal(allButtons[0].callback_data, "zenko:download_apk");
-    assert.equal(allButtons[1].text, "💬 Chats");
-    assert.equal(allButtons[1].url, "https://t.me/Zenkoboss");
-    assert.equal(allButtons[2].text, "✅ Proofs");
-    assert.equal(allButtons[2].url, "https://t.me/Zenkopays");
-    assert.equal(allButtons[3].text, "📢 Official Channel");
-    assert.equal(allButtons[3].url, "https://t.me/Zenkopays");
+    assert.equal(allButtons[1].text, "✅ Proofs");
+    assert.equal(allButtons[1].url, "https://t.me/Zenkopays");
 
     const caption = buildApkCaption();
     assert.ok(caption.includes("Download this Official Zenko App"));
-    assert.ok(caption.includes("https://t.me/Zenkopays"));
-    assert.ok(caption.includes("@Zenkoboss"));
+    assert.equal(caption.includes("Official Channel"), false);
+    assert.equal(caption.includes("@Zenkoboss"), false);
 
     const badTgHook = await requestHttp(
       server,
