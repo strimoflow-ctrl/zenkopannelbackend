@@ -26,6 +26,53 @@ import { BankAccountModel } from "./models/BankAccount";
 import { OrderModel } from "./models/Order";
 import { WithdrawalModel } from "./models/Withdrawal";
 import { LedgerModel, SecurityLogModel } from "./models/Ledger";
+import {
+  TelegramBotDailyStatModel,
+  TelegramBotUserModel,
+} from "./models/TelegramAnalytics";
+
+let keepAliveTimer: NodeJS.Timeout | null = null;
+
+function buildHealthPayload() {
+  return {
+    success: true,
+    service: "Zenko Secure REST API",
+    mongoConnected: mongoose.connection.readyState === 1,
+    dbName: mongoose.connection.name || "zenko_db",
+    fixedCommissionPercent: env.rates.fixedCommissionPercent,
+    cache: getCacheStats(),
+    timestamp: new Date().toISOString(),
+  };
+}
+
+export function startKeepAliveScheduler(): void {
+  if (!env.keepAlive.enabled || keepAliveTimer) return;
+  const rawTarget =
+    env.keepAlive.targetUrl ||
+    (env.appPublicUrl && !env.appPublicUrl.includes("localhost") && !env.appPublicUrl.includes("127.0.0.1")
+      ? `${env.appPublicUrl}/health`
+      : "");
+  if (!rawTarget) return;
+
+  const intervalMs = env.keepAlive.intervalMinutes * 60_000;
+  keepAliveTimer = setInterval(() => {
+    void fetch(rawTarget, {
+      method: "HEAD",
+      signal: AbortSignal.timeout(8000),
+    }).catch(() => {});
+  }, intervalMs);
+  keepAliveTimer.unref();
+  console.log(
+    `[Zenko KeepAlive] Self-HEAD active every ${env.keepAlive.intervalMinutes}m -> ${rawTarget}`
+  );
+}
+
+export function stopKeepAliveScheduler(): void {
+  if (keepAliveTimer) {
+    clearInterval(keepAliveTimer);
+    keepAliveTimer = null;
+  }
+}
 
 export function createApp(): express.Express {
   const app = express();
@@ -55,20 +102,22 @@ export function createApp(): express.Express {
   app.use(express.urlencoded({ extended: true, limit: "512kb" }));
   app.use(sanitizeNoSqlInput);
 
+  // Ultra-lightweight HEAD & GET health endpoints (before rate-limiters for external monitors & keep-alive)
+  app.head("/health", (_req, res) => {
+    res.status(200).end();
+  });
+  app.get("/health", (_req, res) => {
+    res.json(buildHealthPayload());
+  });
+  app.head("/api/health", (_req, res) => {
+    res.status(200).end();
+  });
+  app.get("/api/health", (_req, res) => {
+    res.json(buildHealthPayload());
+  });
+
   // Payment screenshots are NEVER exposed publicly; only served via authenticated /api/orders/:id/proof-image
   app.use("/api", blockBannedIps, globalDdosLimiter);
-
-  app.get("/api/health", (_req, res) => {
-    res.json({
-      success: true,
-      service: "Zenko Secure REST API",
-      mongoConnected: mongoose.connection.readyState === 1,
-      dbName: mongoose.connection.name || "zenko_db",
-      fixedCommissionPercent: env.rates.fixedCommissionPercent,
-      cache: getCacheStats(),
-      timestamp: new Date().toISOString(),
-    });
-  });
 
   app.use("/api/auth", authRouter);
   app.use("/api/user", userRouter);
@@ -129,6 +178,8 @@ export async function connectAndSyncDatabase(): Promise<void> {
     WithdrawalModel.syncIndexes(),
     LedgerModel.syncIndexes(),
     SecurityLogModel.syncIndexes(),
+    TelegramBotUserModel.syncIndexes(),
+    TelegramBotDailyStatModel.syncIndexes(),
   ]);
 }
 
@@ -139,6 +190,7 @@ async function startServer() {
   const app = createApp();
   const server = app.listen(env.port, () => {
     console.log(`[Zenko Backend] Listening on port ${env.port} (${env.nodeEnv})`);
+    startKeepAliveScheduler();
     void startTelegramBot().catch((err) => {
       console.error("[Zenko TelegramBot] Startup error:", err);
     });
@@ -146,7 +198,8 @@ async function startServer() {
 
   const shutdown = async () => {
     console.log("[Zenko Backend] Graceful shutdown...");
-    stopTelegramBot();
+    stopKeepAliveScheduler();
+    await stopTelegramBot();
     server.close(async () => {
       await mongoose.disconnect();
       process.exit(0);

@@ -18,6 +18,13 @@ import {
   getPendingAdminMode,
   handleTelegramUpdate,
 } from "../src/bot/telegramBot";
+import {
+  evaluateTelegramSpam,
+  getTelegramGuardSummary,
+  recordTelegramAction,
+  resetTelegramGuardForTests,
+  unblockTelegramUser,
+} from "../src/bot/telegramGuard";
 import { signR2Request } from "../src/services/r2Storage";
 import { TtlCache } from "../src/utils/cache";
 import { calculateFixedCommission } from "../src/services/settlementService";
@@ -412,6 +419,79 @@ test("4. Security headers, rate-limit headers, auth guard, and gateway HMAC chec
       },
     });
     assert.equal(getPendingAdminMode(999999), null);
+
+    // HEAD /health, GET /health, HEAD /api/health keep-alive routes
+    const headHealth = await requestHttp(server, "HEAD", "/health");
+    assert.equal(headHealth.status, 200);
+    assert.equal(headHealth.text, "");
+
+    const getHealthRoot = await requestHttp(server, "GET", "/health");
+    assert.equal(getHealthRoot.status, 200);
+    assert.equal(getHealthRoot.body.success, true);
+
+    const headApiHealth = await requestHttp(server, "HEAD", "/api/health");
+    assert.equal(headApiHealth.status, 200);
+
+    // Telegram Bot Anti-Spam -> Warning -> 24h Block -> Unblock & Batched RAM Analytics
+    resetTelegramGuardForTests();
+    const spammerId = 777001;
+    const t0 = 1_700_000_000_000;
+    // Normal first tap allowed
+    assert.equal(
+      evaluateTelegramSpam({ userId: spammerId, isHeavyAction: true, nowMs: t0 }).decision,
+      "allow"
+    );
+    // Double-tap within 2.5s silently dropped
+    assert.equal(
+      evaluateTelegramSpam({ userId: spammerId, isHeavyAction: true, nowMs: t0 + 500 }).decision,
+      "cooldown_drop"
+    );
+    // Burst >= 5 hits in 12s -> Strike 1 warning ("Don't spam!")
+    evaluateTelegramSpam({ userId: spammerId, isHeavyAction: false, nowMs: t0 + 3000 });
+    evaluateTelegramSpam({ userId: spammerId, isHeavyAction: false, nowMs: t0 + 3500 });
+    const w1 = evaluateTelegramSpam({ userId: spammerId, isHeavyAction: false, nowMs: t0 + 4000 });
+    assert.equal(w1.decision, "warn");
+    assert.equal(w1.strikes, 1);
+
+    // Burst continues -> 24h auto-block & subsequent packets dropped silently
+    let blockedRes: ReturnType<typeof evaluateTelegramSpam> | undefined;
+    for (let i = 0; i < 12; i++) {
+      const r = evaluateTelegramSpam({
+        userId: spammerId,
+        isHeavyAction: false,
+        nowMs: t0 + 10_500 + i * 200,
+      });
+      if (r.decision === "block_now") {
+        blockedRes = r;
+        break;
+      }
+    }
+    assert.ok(blockedRes && blockedRes.decision === "block_now");
+    assert.ok(blockedRes.blockedUntil!.getTime() > t0 + 23 * 3600_000);
+
+    const silentDrop = evaluateTelegramSpam({
+      userId: spammerId,
+      isHeavyAction: true,
+      nowMs: t0 + 15_000,
+    });
+    assert.equal(silentDrop.decision, "blocked_silent");
+
+    // Admin unblock clears block immediately
+    await unblockTelegramUser(spammerId);
+    assert.equal(
+      evaluateTelegramSpam({ userId: spammerId, isHeavyAction: true, nowMs: t0 + 16_000 }).decision,
+      "allow"
+    );
+
+    // Batched analytics buffers /start & download_apk in RAM without hitting DB per click
+    recordTelegramAction({ userId: 888001, username: "buyer1", action: "start" });
+    recordTelegramAction({ userId: 888001, username: "buyer1", action: "download_apk" });
+    recordTelegramAction({ userId: 888002, username: "buyer2", action: "start" });
+    const summary = getTelegramGuardSummary();
+    assert.equal(summary.pendingUsers, 2);
+    assert.equal(summary.pendingStartsToday, 2);
+    assert.equal(summary.pendingDownloadsToday, 1);
+    resetTelegramGuardForTests();
   } finally {
     server.close();
   }

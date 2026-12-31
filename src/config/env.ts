@@ -7,6 +7,14 @@ export const env = {
   nodeEnv: process.env.NODE_ENV || "development",
   isProd: process.env.NODE_ENV === "production",
   appPublicUrl: (process.env.APP_PUBLIC_URL || "http://localhost:5000").replace(/\/+$/, ""),
+  keepAlive: {
+    enabled: process.env.KEEP_ALIVE_ENABLED !== "false",
+    intervalMinutes: Math.max(
+      1,
+      Math.min(14, Number(process.env.KEEP_ALIVE_INTERVAL_MINUTES || 10))
+    ),
+    targetUrl: (process.env.KEEP_ALIVE_URL || "").trim(),
+  },
   allowedOrigins: (process.env.ALLOWED_ORIGINS || "http://localhost:3000,http://localhost:5000")
     .split(",")
     .map((s) => s.trim())
@@ -81,6 +89,11 @@ export const env = {
     channelUrl: (process.env.TG_CHANNEL_URL || "https://t.me/Zenkopays").trim(),
     proofsUrl: (process.env.TG_PROOFS_URL || "https://t.me/Zenkopays").trim(),
     supportChatUrl: (process.env.TG_SUPPORT_CHAT_URL || "https://t.me/Zenkoboss").trim(),
+    analyticsFlushMinutes: Math.max(
+      1,
+      Number(process.env.TG_ANALYTICS_FLUSH_MINUTES || 20)
+    ),
+    spamBlockHours: Math.max(1, Number(process.env.TG_SPAM_BLOCK_HOURS || 24)),
   },
 
   r2: {
