@@ -528,8 +528,8 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
           buyerName: "Aarav Verma",
           buyerPhone: "9876543210",
           payAmount: 1000,
-          commissionAmount: 100,
-          totalWalletCredit: 1100,
+          commissionAmount: 60,
+          totalWalletCredit: 1060,
           utr: "636319847210",
           verifiedAt: new Date(),
         });

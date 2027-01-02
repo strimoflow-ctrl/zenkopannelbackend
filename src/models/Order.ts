@@ -37,7 +37,7 @@ const orderSchema = new Schema<IOrder>(
     userId: { type: String, required: true, index: true },
     assetType: { type: String, enum: ["INR", "USDT"], required: true },
     payAmount: { type: Number, required: true, min: 1 },
-    commissionPercent: { type: Number, required: true, default: 10 },
+    commissionPercent: { type: Number, required: true, default: 6 },
     commissionAmount: { type: Number, required: true, min: 0 },
     totalWalletCredit: { type: Number, required: true, min: 1 },
     gatewayUpiId: { type: String, required: true },

@@ -102,15 +102,15 @@ function requestHttp(
   });
 }
 
-test("1. Fixed 10% commission calculation accuracy", () => {
+test("1. Fixed 6% commission calculation accuracy", () => {
   const c1 = calculateFixedCommission(500);
-  assert.equal(c1.commissionPercent, 10);
-  assert.equal(c1.commissionAmount, 50);
-  assert.equal(c1.totalWalletCredit, 550);
+  assert.equal(c1.commissionPercent, 6);
+  assert.equal(c1.commissionAmount, 30);
+  assert.equal(c1.totalWalletCredit, 530);
 
   const c2 = calculateFixedCommission(1250);
-  assert.equal(c2.commissionAmount, 125);
-  assert.equal(c2.totalWalletCredit, 1375);
+  assert.equal(c2.commissionAmount, 75);
+  assert.equal(c2.totalWalletCredit, 1325);
 });
 
 test("2. NoSQL injection ($ operators) & prototype pollution sanitizer", () => {
@@ -175,7 +175,7 @@ test("4. Security headers, rate-limit headers, auth guard, and gateway HMAC chec
     // Health endpoint includes security & rate-limit headers
     const health = await requestHttp(server, "GET", "/api/health");
     assert.equal(health.status, 200);
-    assert.equal(health.body.fixedCommissionPercent, 10);
+    assert.equal(health.body.fixedCommissionPercent, 6);
     assert.equal(health.headers["x-content-type-options"], "nosniff");
 
     // Orders public config reflects disabled USDT & limits
@@ -643,13 +643,14 @@ test("4. Security headers, rate-limit headers, auth guard, and gateway HMAC chec
       buyerName: "Aarav Verma",
       buyerPhone: "9876543210",
       payAmount: 1000,
-      commissionAmount: 100,
-      totalWalletCredit: 1100,
+      commissionAmount: 60,
+      totalWalletCredit: 1060,
       utr: "636319847210",
       verifiedAt: new Date(),
     });
     assert.ok(buyCaption.includes("Aarav Verma"));
     assert.ok(buyCaption.includes("98XXXXXX10"));
+    assert.ok(buyCaption.includes("6%"));
     assert.equal(buyCaption.includes("9876543210"), false);
 
     assert.equal(hasValidImageMagicBytes(proofPng), "image/png");

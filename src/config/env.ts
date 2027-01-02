@@ -44,7 +44,7 @@ export const env = {
   },
 
   rates: {
-    fixedCommissionPercent: Number(process.env.FIXED_COMMISSION_PERCENT ?? 10),
+    fixedCommissionPercent: Number(process.env.FIXED_COMMISSION_PERCENT ?? 6),
   },
 
   gateway: {

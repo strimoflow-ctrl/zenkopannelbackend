@@ -115,7 +115,7 @@ export function buildBuyProofCaption(input: BuyProofPostInput): string {
     `👤 *Buyer Name:* ${safeName}`,
     `📱 *Phone:* ${maskedPhone}`,
     `💵 *Order Amount:* ${paidStr}`,
-    `🎁 *Commission (10%):* ${commStr}`,
+    `🎁 *Commission (${env.rates.fixedCommissionPercent}%):* ${commStr}`,
     `💰 *Wallet Credited:* ${creditStr}`,
     `🧾 *UTR:* \`${maskedUtr}\``,
     `🆔 *Order ID:* \`${input.orderNo}\``,
