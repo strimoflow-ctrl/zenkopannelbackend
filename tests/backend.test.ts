@@ -370,7 +370,7 @@ test("4. Security headers, rate-limit headers, auth guard, and gateway HMAC chec
     assert.equal(allButtons[0].text, "📲 Download App");
     assert.equal(allButtons[0].callback_data, "zenko:download_apk");
     assert.equal(allButtons[1].text, "✅ Proofs");
-    assert.equal(allButtons[1].url, "https://t.me/Zenkopays");
+    assert.equal(allButtons[1].url, env.telegram.proofsUrl);
 
     const caption = buildApkCaption();
     assert.ok(caption.includes("Download this Official Zenko App"));

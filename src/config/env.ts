@@ -88,9 +88,9 @@ export const env = {
       : "audio") as "audio" | "voice",
     apkFileId: (process.env.TG_APK_FILE_ID || "").trim(),
     autoSendApkOnStart: process.env.TG_AUTO_SEND_APK_ON_START === "true",
-    channelUrl: (process.env.TG_CHANNEL_URL || "https://t.me/Zenkopays").trim(),
-    proofsUrl: (process.env.TG_PROOFS_URL || "https://t.me/Zenkopays").trim(),
-    proofsChatId: (process.env.TG_PROOFS_CHAT_ID || "@Zenkopays").trim(),
+    channelUrl: (process.env.TG_CHANNEL_URL || "https://t.me/+yhvyTu5z22w5YmM1").trim(),
+    proofsUrl: (process.env.TG_PROOFS_URL || "https://t.me/+yhvyTu5z22w5YmM1").trim(),
+    proofsChatId: (process.env.TG_PROOFS_CHAT_ID || "-1005871450768").trim(),
     botUsername: (process.env.TG_BOT_USERNAME || "zenkopannelbot").trim().replace(/^@/, ""),
     supportChatUrl: (process.env.TG_SUPPORT_CHAT_URL || "https://t.me/Zenkoboss").trim(),
     analyticsFlushMinutes: Math.max(
